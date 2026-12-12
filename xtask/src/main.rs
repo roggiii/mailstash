@@ -97,10 +97,23 @@ fn signing_key() -> Result<SigningKey, String> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
+/// A payload signed with another key would be built and released as usual, but every installed app
+/// would reject it. So the build stops here.
+fn check_key_pair(key: &SigningKey, public: &[u8; 32]) -> Result<(), String> {
+    if key.verifying_key().to_bytes() == *public {
+        Ok(())
+    } else {
+        Err(format!(
+            "{KEY_VAR} does not belong to UPDATE_PUBLIC_KEY in crates/core/src/lib.rs"
+        ))
+    }
+}
+
 /// Gzips `program`, names it `mailstash-<version>-<os>-<arch>.gz` for this platform and writes it and
 /// its `.sig` into `out_dir`.
 fn update_payload(program: &Path, out_dir: &Path) -> Result<(), String> {
     let key = signing_key()?;
+    check_key_pair(&key, &mailstash_core::UPDATE_PUBLIC_KEY)?;
     let platform = Platform::current().ok_or("this platform has no update payload")?;
     let version = semver::Version::parse(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())?;
     let name = payload_name("mailstash", &version, platform);
@@ -117,4 +130,16 @@ fn update_payload(program: &Path, out_dir: &Path) -> Result<(), String> {
     std::fs::write(out_dir.join(format!("{name}.sig")), signature).map_err(|e| e.to_string())?;
     println!("wrote {} and its signature", target.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_key_of_the_built_in_public_key_may_sign() {
+        let key = SigningKey::from_bytes(&[7; 32]);
+        assert!(check_key_pair(&key, &key.verifying_key().to_bytes()).is_ok());
+        assert!(check_key_pair(&key, &[0; 32]).is_err());
+    }
 }
