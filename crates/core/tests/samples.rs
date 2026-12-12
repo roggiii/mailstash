@@ -1,9 +1,7 @@
-//! The example mails in `samples/mails` run through the real backend, the invoice reader and the
-//! starter rules.
+//! The example mails in `samples/mails` run through the real backend and the invoice reader.
 
-use mailstash_core::invoice::{PaidStatus, analyze};
+use mailstash_core::invoice::analyze;
 use mailstash_core::mail::{EmlFolderBackend, Mail, MailBackend};
-use mailstash_core::rules::RuleSet;
 
 fn load() -> Vec<Mail> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mails");
@@ -20,28 +18,23 @@ fn all_samples_load() {
 }
 
 #[test]
-fn each_sample_gets_the_expected_status_net_and_folder() {
+fn each_sample_gets_the_expected_net_and_positions() {
     let mails = load();
-    // prefix, paid, net cents, line count, suggested folder (only reminders have one: the starter
-    // rules name no invoice folders)
+    // prefix, net cents, line count
     let expected = [
-        ("01", PaidStatus::Open, Some(42_700), 2, None),
-        ("02", PaidStatus::Paid, Some(4_118), 1, None),
-        ("03", PaidStatus::Open, None, 0, Some("Mahnungen")),
-        ("04", PaidStatus::Open, Some(100_000), 0, None),
-        ("05", PaidStatus::Unknown, Some(8_403), 0, None),
-        ("06", PaidStatus::Unknown, None, 0, None),
-        ("07", PaidStatus::Paid, Some(172_700), 2, None),
-        ("08", PaidStatus::Paid, Some(1_260), 1, None),
-        ("09", PaidStatus::Open, Some(10_250), 2, None),
+        ("01", Some(42_700), 2),
+        ("02", Some(4_118), 1),
+        ("03", None, 0),
+        ("04", Some(100_000), 0),
+        ("05", Some(8_403), 0),
+        ("06", None, 0),
+        ("07", Some(172_700), 2),
+        ("08", Some(1_260), 1),
+        ("09", Some(10_250), 2),
     ];
-    for (prefix, paid, net, lines, folder) in expected {
-        let mail = by_prefix(&mails, prefix);
-        let mut inv = analyze(&mail.full_text());
-        let verdict = RuleSet::starter().evaluate(mail, &mut inv);
-        assert_eq!(inv.paid, paid, "{prefix} paid: {:?}", inv.reasons);
+    for (prefix, net, lines) in expected {
+        let inv = analyze(&by_prefix(&mails, prefix).full_text());
         assert_eq!(inv.net_cents, net, "{prefix} net");
         assert_eq!(inv.lines.len(), lines, "{prefix} lines");
-        assert_eq!(verdict.folder.as_deref(), folder, "{prefix} folder");
     }
 }

@@ -1,4 +1,4 @@
-//! Invoice reading: invoice number, net/gross totals and line items (paid status comes from rules).
+//! Invoice reading: invoice number, net/gross totals and line items.
 //!
 //! Amounts are `i64` cents so nothing is lost to floating point. The rules read German invoices
 //! (`1.234,56`, `Netto`, `bereits bezahlt`). Everything uncertain stays `None`/`Unknown` instead of
@@ -8,14 +8,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PaidStatus {
-    Paid,
-    Open,
-    #[default]
-    Unknown,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineItem {
@@ -31,13 +23,10 @@ pub struct LineItem {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invoice {
     pub number: Option<String>,
-    pub paid: PaidStatus,
-    /// A reminder / dunning notice ("Mahnung", "Zahlungserinnerung"): an invoice that is overdue.
-    pub reminder: bool,
     pub net_cents: Option<i64>,
     pub gross_cents: Option<i64>,
     pub lines: Vec<LineItem>,
-    /// Short notes on why the rules decided as they did, shown next to the result.
+    /// Short notes on why something was read the way it was, shown next to the result.
     pub reasons: Vec<String>,
 }
 
@@ -197,6 +186,26 @@ fn split_article(description: &str) -> (Option<String>, String) {
     }
 }
 
+/// A VAT column between description and prices: `… 12-polig 19,00%`.
+static VAT_COLUMN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[ \t]+\d{1,2}(?:,\d+)?[ \t]*%$").expect("valid regex"));
+
+/// Splits a position's text into article number and description. In a table with a VAT column the
+/// rate is not part of the description, and a long number in front is the article number.
+fn split_columns(text: &str) -> (Option<String>, String) {
+    if let Some(rate) = VAT_COLUMN_RE.find(text) {
+        let text = &text[..rate.start()];
+        if let Some((number, rest)) = text.split_once(char::is_whitespace)
+            && number.len() >= 6
+            && number.bytes().all(|b| b.is_ascii_digit())
+        {
+            return (Some(number.to_string()), rest.trim().to_string());
+        }
+        return split_article(text);
+    }
+    split_article(text)
+}
+
 /// Gross to net for a VAT rate in percent, rounded to the cent.
 fn net_from_gross(gross: i64, rate: i64) -> i64 {
     (gross * 100 + (100 + rate) / 2) / (100 + rate)
@@ -348,8 +357,7 @@ fn detail_lines(text: &str, after: usize) -> String {
     out.join(" ")
 }
 
-/// Reads number, amounts and line items from mail body plus attachment text. Whether it is paid,
-/// a reminder or which folder it belongs in is decided by the user's rules (`rules.rs`).
+/// Reads number, amounts and line items from mail body plus attachment text.
 pub fn analyze(text: &str) -> Invoice {
     // Mails and PDFs mix `\r\n` and `\n`; every pattern below works on `\n` only.
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -404,7 +412,7 @@ pub fn analyze(text: &str) -> Invoice {
             continue;
         };
         let detail = detail_lines(text, end);
-        let (article, rest) = split_article(&rest);
+        let (article, rest) = split_columns(&rest);
         let description = match (rest.is_empty(), detail.is_empty()) {
             // Only an article code: the lines below it are the description.
             (true, false) => detail,

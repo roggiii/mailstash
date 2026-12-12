@@ -1,6 +1,8 @@
 // No console window next to the GUI in Windows release builds.
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
+use std::path::PathBuf;
+
 /// The same PNG the installers use (`Packager.toml`), so the window matches the installed app.
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 
@@ -13,6 +15,15 @@ fn main() -> eframe::Result {
     // A previous update leaves the replaced program behind (Windows cannot delete it while running).
     if let Ok(exe) = std::env::current_exe() {
         mailstash_update::apply::clean_up_after_update(&exe);
+    }
+
+    // Log, tags, inventory and settings are files in the working directory. An installed program
+    // keeps them in the user's data folder: its own folder may be read-only. A debug build stays
+    // where it was started, so that a test run has its own files.
+    if !cfg!(debug_assertions)
+        && let Err(err) = enter_data_dir()
+    {
+        eprintln!("mailstash: the data folder cannot be used: {err}");
     }
 
     let mut viewport = egui::ViewportBuilder::default()
@@ -36,9 +47,34 @@ fn main() -> eframe::Result {
     )
 }
 
+/// `%APPDATA%\Mailstash` on Windows, the matching place elsewhere.
+fn data_dir() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let base = if cfg!(target_os = "windows") {
+        var("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|home| home.join("Library/Application Support"))
+    } else {
+        var("XDG_DATA_HOME").or_else(|| var("HOME").map(|home| home.join(".local/share")))
+    };
+    base.map(|base| base.join("Mailstash"))
+}
+
+fn enter_data_dir() -> std::io::Result<()> {
+    let dir = data_dir().ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(&dir)?;
+    std::env::set_current_dir(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_data_folder_is_the_programs_own() {
+        let dir = data_dir().expect("a user has a data folder");
+        assert!(dir.is_absolute() && dir.ends_with("Mailstash"));
+    }
 
     #[test]
     fn the_bundled_icon_decodes_as_a_window_icon() {

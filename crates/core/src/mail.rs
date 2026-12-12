@@ -34,7 +34,7 @@ pub struct Mail {
 }
 
 impl Mail {
-    /// Body plus all attachment text: what the invoice rules read.
+    /// Body plus all attachment text: what the invoice reader reads.
     pub fn full_text(&self) -> String {
         let mut text = self.body.clone();
         for attachment in &self.attachments {
@@ -138,7 +138,41 @@ impl MailBackend for MockBackend {
     }
 }
 
-/// Sample mailbox so the program can be tried without any real mail.
+/// Creates the demo mailbox as a folder of `.eml` files at `dir`, filled with the invented invoices
+/// of `samples/rechnungen`. A folder that is already there is left as it is: what a person added,
+/// moved or removed stays that way.
+pub fn create_demo_folder(dir: &Path) -> std::io::Result<()> {
+    macro_rules! sample {
+        ($file:literal) => {
+            (
+                $file,
+                include_bytes!(concat!("../../../samples/rechnungen/", $file)).as_slice(),
+            )
+        };
+    }
+    let samples = [
+        sample!("01_tabelle_mehrseitig_mit_agb.eml"),
+        sample!("02_artikelnummer_mehrzeilig.eml"),
+        sample!("03_preise_vor_artikel_bezahlt.eml"),
+        sample!("04_bruttopreise_paypal.eml"),
+        sample!("05_einfache_tabelle_offen.eml"),
+        sample!("06_mwst_spalte.eml"),
+        sample!("07_mahnung.eml"),
+        sample!("08_nur_link_ohne_pdf.eml"),
+        sample!("09_gutschrift.eml"),
+        sample!("10_gescannte_rechnung.eml"),
+    ];
+    if dir.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir.join("Mahnungen"))?;
+    for (name, bytes) in samples {
+        std::fs::write(dir.join(name), bytes)?;
+    }
+    Ok(())
+}
+
+/// A few short text mails without attachments, for tests that need a small, fixed mailbox.
 pub fn demo_backend() -> MockBackend {
     let m = |id: &str, from: &str, subject: &str, body: &str| Mail {
         id: id.into(),
@@ -435,6 +469,26 @@ mod tests {
             folder: folder.into(),
             ..Mail::default()
         }
+    }
+
+    #[test]
+    fn the_demo_folder_is_created_once_and_then_left_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("demo");
+        create_demo_folder(&dir).unwrap();
+        let mails = EmlFolderBackend::new(&dir).list(INBOX).unwrap();
+        assert_eq!(mails.len(), 10);
+        let with_pdf = mails.iter().filter(|m| m.attachments.iter().any(|a| a.data.is_some()));
+        // Number 08 carries only a link.
+        assert_eq!(with_pdf.count(), 9);
+
+        std::fs::write(dir.join("eigene.eml"), EML).unwrap();
+        std::fs::remove_file(dir.join("07_mahnung.eml")).unwrap();
+        create_demo_folder(&dir).unwrap();
+        let mails = EmlFolderBackend::new(&dir).list(INBOX).unwrap();
+        assert_eq!(mails.len(), 10);
+        assert!(mails.iter().any(|m| m.id == "eigene.eml"));
+        assert!(!mails.iter().any(|m| m.id == "07_mahnung.eml"));
     }
 
     #[test]

@@ -8,10 +8,14 @@ samples/echt/
 *.msg
 *.ost
 mailstash-log.jsonl
+mailstash-log.txt
 inventar.csv
 tags.json
 inventar.json
+inventar/
 ansicht.json
 aktionen.json
 ordner.txt
 ausgang/
+mcp-token.txt
+demo/

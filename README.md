@@ -4,12 +4,50 @@ A desktop tool (Rust, egui) for working through invoice mails: set actions on a 
 folder it goes to, and read the positions of its invoice onto an inventory list.
 
 - Choosing a folder or a forward only plans a job. "Jobs ausführen" does the jobs.
-- Nothing is ever deleted and nothing is sent: a forward is an unsent draft in `ausgang/`.
-- Changes can be undone (Strg+Z) and redone (Strg+Y).
-- Sources: a folder of `.eml` files or an Outlook `.pst` archive (only read). Exchange is not
-  connected yet.
-- Real mail stays out of the repository: put it into `samples/echt/`, which git ignores. All mails
-  in `samples/` are invented.
+- An AI can use the program over MCP (Einstellungen → MCP-Server, off by default): it reads and
+  shows mails, lets them blink and prepares work, but cannot run the jobs. The server listens on
+  `127.0.0.1:47811` only and asks for the key in `mcp-token.txt`. It can read all mail text.
+- No mail is ever deleted and nothing is sent: a forward is an unsent draft in `ausgang/`.
+- "Jobs ausführen" also keeps the inventory list as a new version in `inventar/` (a PDF and the
+  CSV lines as a text file); the Inventar tab saves one on demand and lists the earlier ones.
+- Changes can be undone (Strg+Z) and redone (Strg+Y) until the jobs are run; a run is final.
+- The mailbox is not connected yet: the only mails are those of the demo mailbox in debug builds.
+- The installed program keeps its log, tags, inventory and settings in `%APPDATA%\Mailstash`; a
+  debug build uses the folder it is started in.
+- Debug builds have a demo mailbox: the folder `demo/`, created with the invented invoices. Own
+  `.eml` files can be added to it.
+- Real mail stays out of the repository. All mails in `samples/` are invented.
+
+## AI access (MCP)
+
+1. In the app, switch on Einstellungen → MCP-Server.
+2. Copy the connect command there ("Verbindet Claude Code …") and run it in a terminal:
+
+   ```sh
+   claude mcp add --transport http mailstash http://127.0.0.1:47811/mcp --header "Authorization: Bearer <key>"
+   ```
+
+The command holds the access key: keep it out of the repository and out of chats.
+
+| Purpose | Tools |
+|---|---|
+| Read | `list_folders`, `list_mails`, `read_mail`, `read_pdf_page`, `list_actions`, `list_jobs`, `list_inventory`, `get_log` |
+| Show | `show_mail`, `open_pdf`, `blink`, `open_tab` |
+| Prepare | `set_action`, `set_folder`, `remove_move` |
+| Inventory | `add_position`, `edit_position`, `strike_position` |
+| History | `undo`, `redo` |
+
+What a change sets off:
+
+- There is no tool that runs the jobs. A chosen folder or forward waits for "Jobs ausführen", also
+  when a moved mail is to go back.
+- Setting an inventory action reads the mail's positions onto the list; taking it off removes them.
+- Taking off a forwarding action deletes its draft if one was written and is not sent.
+- A deleted action that is still on a mail can be taken off with `set_action` and `on: false`.
+- `undo` takes back the newest change, whether the AI or the person made it.
+- Prices are net, in cents. `index` counts the positions of one mail from 0.
+- Scanned PDFs have no text: look at them with `read_pdf_page` and enter the positions with
+  `add_position`, then `edit_position` for invoice number and date.
 
 ## Layout
 

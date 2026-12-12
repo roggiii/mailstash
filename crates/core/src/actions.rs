@@ -22,20 +22,39 @@ pub struct ActionDef {
     pub color: [u8; 3],
     #[serde(default)]
     pub effect: Effect,
+    /// The person's own words on what this action is for.
+    #[serde(default)]
+    pub description: String,
 }
 
 /// What a fresh installation starts with. The addresses are empty: the person fills them in.
 pub fn default_actions() -> Vec<ActionDef> {
-    let def = |name: &str, color, effect| ActionDef {
+    let def = |name: &str, color, effect, description: &str| ActionDef {
         name: name.into(),
         color,
         effect,
+        description: description.into(),
     };
     let forward = || Effect::Forward { to: String::new() };
     vec![
-        def("Buchhaltung", [15, 108, 189], forward()),
-        def("nicht gezahlt", [205, 120, 10], forward()),
-        def("Inventarisieren", [120, 70, 180], Effect::Inventory),
+        def(
+            "Buchhaltung",
+            [15, 108, 189],
+            forward(),
+            "Rechnung an die Buchhaltung weiterleiten",
+        ),
+        def(
+            "nicht gezahlt",
+            [205, 120, 10],
+            forward(),
+            "Rechnung ist noch offen und muss bezahlt werden",
+        ),
+        def(
+            "Inventarisieren",
+            [120, 70, 180],
+            Effect::Inventory,
+            "Positionen der Rechnung auf die Inventarliste übernehmen",
+        ),
     ]
 }
 
@@ -57,4 +76,15 @@ pub fn problem(actions: &[ActionDef]) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_saved_without_a_description_still_load() {
+        let old: ActionDef = serde_json::from_str(r#"{"name":"x","color":[1,2,3]}"#).unwrap();
+        assert!(old.description.is_empty());
+    }
 }

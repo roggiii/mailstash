@@ -7,11 +7,11 @@
 pub mod actions;
 pub mod forward;
 pub mod inventory;
+pub mod inventory_pdf;
 pub mod invoice;
 pub mod mail;
 pub mod pdf;
 pub mod pst;
-pub mod rules;
 pub mod session;
 pub mod smime;
 
@@ -35,6 +35,8 @@ pub enum Command {
     SetCheckUpdatesAtStart(bool),
     /// The last folder of `.eml` test mails that was opened.
     SetEmlFolder(String),
+    /// Whether an AI may reach the program over MCP.
+    SetMcp(bool),
 }
 
 /// The persisted application state.
@@ -48,6 +50,8 @@ pub struct State {
     /// Look for a newer version once at start. On by default; the user can turn it off.
     pub check_updates_at_start: bool,
     pub eml_folder: String,
+    /// The MCP server runs. Off until the person turns it on.
+    pub mcp: bool,
 }
 
 impl Default for State {
@@ -56,6 +60,7 @@ impl Default for State {
             theme: Theme::default(),
             check_updates_at_start: true,
             eml_folder: String::new(),
+            mcp: false,
         }
     }
 }
@@ -66,6 +71,7 @@ impl State {
             Command::SetTheme(theme) => self.theme = theme,
             Command::SetCheckUpdatesAtStart(on) => self.check_updates_at_start = on,
             Command::SetEmlFolder(path) => self.eml_folder = path,
+            Command::SetMcp(on) => self.mcp = on,
         }
     }
 

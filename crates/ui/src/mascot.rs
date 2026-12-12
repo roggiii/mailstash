@@ -14,8 +14,9 @@ use egui::{Color32, Id, LayerId, Order, Pos2, Rect, Vec2, pos2, vec2};
 pub const STEPS_PER_SECOND: f64 = 6.0;
 /// Size of one "pixel" of the creature, in points.
 const CELL: f32 = 4.0;
-/// Gap to the window's right and bottom edge: the right one keeps the scroll bars free.
-const MARGIN: Vec2 = vec2(18.0, 8.0);
+/// Gap to the window's right and bottom edge: the right one keeps the scroll bars free, the bottom
+/// one the status line.
+const MARGIN: Vec2 = vec2(18.0, 38.0);
 
 /// Cells of the standing area: the creature is 14 wide and walks up to 3 cells to each side; above
 /// it there is room for the heart.

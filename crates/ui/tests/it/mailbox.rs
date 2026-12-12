@@ -1,0 +1,206 @@
+use super::*;
+
+#[test]
+fn the_demo_mailbox_is_marked_as_test() {
+    let h = harness();
+    assert!(!h.state().session.backend().is_production());
+    assert_eq!(h.state().mails.len(), 4);
+    h.get_by_label_contains(" Test ");
+}
+
+#[test]
+fn no_mail_has_tags_until_the_person_sets_them() {
+    let mut h = harness();
+    h.run();
+    assert!(h.state().session.tags.is_empty());
+    // The demo mails are invoices, yet none shows a tag by itself.
+    assert_eq!(
+        h.get_all_by_label_contains("(keine Tags)").count(),
+        h.state().mails.len()
+    );
+}
+
+#[test]
+fn the_mascot_is_drawn_without_getting_in_the_way() {
+    use mailstash_ui::mascot;
+    // Drawn on top of a button: the button still gets the click, since the creature has no interaction.
+    let clicked = std::cell::Cell::new(false);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(400.0, 300.0))
+        .build_ui(|ui| {
+            // Put the button where the creature stands.
+            let spot = mascot::area(ui.ctx().content_rect());
+            ui.put(spot, egui::Button::new("Unter dem Wesen"))
+                .clicked()
+                .then(|| clicked.set(true));
+            mascot::show(ui.ctx());
+        });
+    h.run();
+    h.get_by_label("Unter dem Wesen").click();
+    h.run();
+    assert!(clicked.get(), "clicks go through the creature");
+}
+
+#[test]
+fn the_scroll_bar_of_the_mail_list_has_its_own_strip_and_rows_do_not_reach_under_it() {
+    use mailstash_core::mail::{Mail, MockBackend};
+    use mailstash_core::session::Session;
+    let width_with = |count: usize| {
+        let mails: Vec<Mail> = (0..count)
+            .map(|n| Mail {
+                id: format!("m{n}"),
+                folder: "Inbox".into(),
+                from: "Shop <a@b.example>".into(),
+                subject: format!("Betreff Nummer {n:03}"),
+                body: "Text".into(),
+                ..Mail::default()
+            })
+            .collect();
+        let mut app = MailstashApp::default();
+        app.session = Session::new(Box::new(MockBackend::new(&["Inbox"], mails)));
+        app.reload();
+        let mut h = harness_for(app);
+        h.run();
+        h.run();
+        h.query_all_by_label_contains("Betreff Nummer")
+            .next()
+            .expect("a row is drawn")
+            .rect()
+            .width()
+    };
+    let few = width_with(2);
+    let many = width_with(80);
+    assert!(
+        many <= few - 6.0,
+        "with a scroll bar the rows are narrower: {many} px against {few} px"
+    );
+}
+
+#[test]
+fn the_mail_list_does_not_grow_with_the_window() {
+    use mailstash_core::mail::{Mail, MockBackend};
+    use mailstash_core::session::Session;
+    let row_width = |window: f32| {
+        let mail = Mail {
+            id: "m".into(),
+            folder: "Inbox".into(),
+            from: "Shop <a@b.example>".into(),
+            subject: "Betreff Nummer".into(),
+            body: "Text".into(),
+            ..Mail::default()
+        };
+        let mut app = MailstashApp::default();
+        app.session = Session::new(Box::new(MockBackend::new(&["Inbox"], vec![mail])));
+        app.reload();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(window, 1000.0))
+            .build_ui_state(|ui, app: &mut MailstashApp| app.show(ui), app);
+        h.run();
+        h.run();
+        h.query_all_by_label_contains("Betreff Nummer")
+            .next()
+            .expect("a row is drawn")
+            .rect()
+            .width()
+    };
+    let default = row_width(1400.0);
+    let wide = row_width(2400.0);
+    let narrow = row_width(900.0);
+    assert!((default - 370.0).abs() < 1.0, "the list has its fixed width: {default}");
+    assert!(
+        (wide - default).abs() < 1.0,
+        "it does not grow: {wide} against {default}"
+    );
+    assert!(
+        (narrow - default).abs() < 1.0,
+        "in the smallest window it keeps its width, so the tags stay in one line: {narrow} against {default}"
+    );
+}
+
+#[test]
+fn nothing_in_the_mailbox_sticks_out_of_a_half_screen_window() {
+    use egui_kittest::kittest::NodeT as _;
+    for width in [640.0, 768.0, 853.0] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(width, 900.0))
+            .build_ui_state(|ui, app: &mut MailstashApp| app.show(ui), pdf_mail_app());
+        h.state_mut().toggle_tag(0, "Inventarisieren");
+        h.run();
+        h.run();
+        let mut widest: (f64, String) = (0.0, String::new());
+        for node in h.query_all_by_label_contains("") {
+            let node = node.accesskit_node();
+            if let Some(r) = node.bounding_box()
+                && r.x1 > widest.0
+                && node.parent().is_some()
+            {
+                widest = (r.x1, format!("{:?} {:?}", node.role(), node.label()));
+            }
+        }
+        assert!(widest.0 <= f64::from(width) + 1.0, "at {width}: {widest:?}");
+        assert!(
+            h.query_all_by_label_contains("Position streichen").count() > 0,
+            "at {width}"
+        );
+    }
+}
+
+#[test]
+fn receiving_picks_up_mail_that_arrived_after_opening() {
+    let dir = std::env::temp_dir().join(format!("mailstash-receive-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mail = |n: u32| format!("Subject: Nummer {n}\r\nFrom: a@b.example\r\n\r\nText");
+    std::fs::write(dir.join("1.eml"), mail(1)).unwrap();
+    let mut app = MailstashApp::default();
+    app.session = mailstash_core::session::Session::new(Box::new(mailstash_core::mail::EmlFolderBackend::new(&dir)));
+    app.reload();
+    let mut h = harness_for(app);
+    h.run();
+    std::fs::write(dir.join("2.eml"), mail(2)).unwrap();
+    h.get_by_label("Synchronisieren").click();
+    h.run();
+    assert_eq!(h.state().message, "Synchronisiert: 1 neue Mail in Inbox");
+    assert!(h.query_all_by_label_contains("Nummer 2").count() > 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn one_click_in_the_folder_column_sends_the_mail_there_and_keeps_it_selected() {
+    let mut app = MailstashApp::default();
+    app.use_folders(&["Einkauf/Büro", "Flyer"]);
+    app.reload();
+    let mut h = harness_for(app);
+    h.run();
+    h.get_by_label("Verschieben nach Einkauf/Büro").click();
+    h.run();
+    let entry = h.state().session.log.last().unwrap();
+    assert_eq!(
+        entry.action,
+        mailstash_core::session::Action::MoveTo("Einkauf/Büro".into())
+    );
+    assert_eq!(h.state().selected, 0, "the mail stays selected");
+    // Back to the inbox: nothing is left to do.
+    h.get_by_label("Verschieben nach Posteingang").click();
+    h.run();
+    assert!(h.state().session.jobs().is_empty());
+}
+
+#[test]
+fn the_folder_list_comes_from_a_file_that_is_read_again_on_synchronising() {
+    let path = std::env::temp_dir().join(format!("mailstash-ordner-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut app = MailstashApp::default();
+    app.load_folders(&path, true);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("Einkauf/Material"));
+    app.reload();
+    let mut h = harness_for(app);
+    h.run();
+    h.get_by_label("Verschieben nach Flyer");
+    std::fs::write(&path, "# Kommentar\nProjekte/Nord/\n").unwrap();
+    h.get_by_label("Synchronisieren").click();
+    h.run();
+    h.get_by_label("Verschieben nach Projekte/Nord");
+    h.get_by_label("Verschieben nach Projekte");
+    assert!(h.query_by_label("Verschieben nach Flyer").is_none());
+    std::fs::remove_file(&path).unwrap();
+}

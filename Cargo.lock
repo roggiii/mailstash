@@ -2253,12 +2253,15 @@ dependencies = [
 name = "mailstash-ui"
 version = "0.1.2"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "eframe",
  "egui",
  "egui_kittest",
+ "getrandom 0.3.4",
  "mailstash-core",
  "mailstash-update",
+ "png",
  "serde_json",
  "tempfile",
 ]

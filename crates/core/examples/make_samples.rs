@@ -65,8 +65,8 @@ fn page_content(rows: &[Row]) -> Vec<u8> {
     out
 }
 
-/// A minimal PDF from the content streams of its pages.
-fn pdf_from(contents: &[Vec<u8>]) -> Vec<u8> {
+/// A minimal PDF from the content streams of its pages; `picture` can be drawn as `/Scan`.
+fn pdf_with(contents: &[Vec<u8>], picture: Option<Vec<u8>>) -> Vec<u8> {
     let font = |name: &str| {
         format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>").into_bytes()
     };
@@ -78,10 +78,14 @@ fn pdf_from(contents: &[Vec<u8>]) -> Vec<u8> {
         font("Helvetica"),
         font("Helvetica-Bold"),
     ];
+    // The picture is the object after those of the pages.
+    let scan = picture.as_ref().map_or_else(String::new, |_| {
+        format!(" /XObject << /Scan {} 0 R >>", 5 + contents.len() * 2)
+    });
     for (content, id) in contents.iter().zip(&page_ids) {
         objects.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>{scan} >> /Contents {} 0 R >>",
                 id + 1
             )
             .into_bytes(),
@@ -91,6 +95,7 @@ fn pdf_from(contents: &[Vec<u8>]) -> Vec<u8> {
         stream.extend_from_slice(b"\nendstream");
         objects.push(stream);
     }
+    objects.extend(picture);
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
@@ -115,16 +120,20 @@ fn pdf_from(contents: &[Vec<u8>]) -> Vec<u8> {
 
 fn pdf(pages: &[Vec<Row>]) -> Vec<u8> {
     let contents: Vec<Vec<u8>> = pages.iter().map(|p| page_content(p)).collect();
-    pdf_from(&contents)
+    pdf_with(&contents, None)
 }
 
-/// A page with a picture-like drawing and no text, like a scan.
+/// A scanned invoice: one page that is only a picture (of an invented invoice), without any text.
 fn scanned_pdf() -> Vec<u8> {
-    let mut content = String::from("0.9 g 40 40 515 762 re f 0.3 g ");
-    for i in 0..30 {
-        let _ = write!(content, "{} {} {} 5 re f ", 70, 760 - i * 20, 200 + (i * 53) % 240);
-    }
-    pdf_from(&[content.into_bytes()])
+    const SCAN: &[u8] = include_bytes!("scan_hoftor.jpg");
+    let mut picture = format!(
+        "<< /Type /XObject /Subtype /Image /Width 1240 /Height 1754 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+        SCAN.len()
+    )
+    .into_bytes();
+    picture.extend_from_slice(SCAN);
+    picture.extend_from_slice(b"\nendstream");
+    pdf_with(&[b"q 595 0 0 842 0 0 cm /Scan Do Q".to_vec()], Some(picture))
 }
 
 /// Sender block, recipient and invoice data as they open most invoices.
@@ -202,8 +211,8 @@ fn table_without_articles() -> Sample {
         (480, "Gesamtpreis"),
     ]));
     for row in [
-        ["1", "2 Stk", "Kabeltrommel 25 m IP44", "39,90 €", "79,80 €"],
-        ["2", "10 Stk", "Verschraubung M20 grau", "1,20 €", "12,00 €"],
+        ["1", "2 Stk", "KT2544 Kabeltrommel 25 m IP44", "39,90 €", "79,80 €"],
+        ["2", "10 Stk", "VS2001 Verschraubung M20 grau", "1,20 €", "12,00 €"],
         ["3", "1 Stk", "Crimpzange für Aderendhülsen", "48,50 €", "48,50 €"],
     ] {
         page1.push(cols(&[
@@ -433,7 +442,7 @@ fn simple_table() -> Sample {
         ]),
         cols(&[
             (50, "1 Stk."),
-            (120, "Verteilerkasten 12 TE"),
+            (120, "VK1212 Verteilerkasten 12 TE"),
             (400, "34,90 €"),
             (490, "34,90 €"),
         ]),

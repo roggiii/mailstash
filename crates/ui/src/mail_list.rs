@@ -1,0 +1,374 @@
+//! The list of mails with the actions on each row.
+
+use crate::*;
+
+/// One chip as drawn in a row.
+pub(crate) struct Chip<'a> {
+    pub(crate) action: &'a ActionDef,
+    pub(crate) galley: Arc<egui::Galley>,
+    pub(crate) rect: egui::Rect,
+}
+
+/// What a click in a list row hit.
+pub(crate) enum RowClick {
+    None,
+    Row,
+    Tag(String),
+}
+
+/// What `mail_row` needs to know besides the mail.
+pub(crate) struct RowContext {
+    pub(crate) selected: bool,
+    /// The height of the row's slot in the list.
+    pub(crate) height: f32,
+    pub(crate) pointer: Option<egui::Pos2>,
+    /// This row was the one under the pointer in the last frame, so its enlarged part is live.
+    pub(crate) was_hot: bool,
+    /// The row above is enlarged over this one and has the pointer: this row stays quiet.
+    pub(crate) blocked: bool,
+    /// Tint the row red to point it out.
+    pub(crate) flash: bool,
+}
+
+pub(crate) struct RowOut {
+    pub(crate) click: RowClick,
+    pub(crate) hot: bool,
+    /// The pointer is in the part of this row that reaches over the next one.
+    pub(crate) pointer_in_extension: bool,
+}
+
+/// One row of the message list, painted by hand so it can have several lines of different weight.
+///
+/// At rest it shows only the actions the person set, in full colour, in the usual row height. With the
+/// pointer over it the row grows downwards over the next row and shows all tags, the unset ones
+/// greyed out; a click on one sets it.
+pub(crate) fn mail_row<'a>(
+    ui: &mut egui::Ui,
+    mail: &Mail,
+    active: &[String],
+    actions: &'a [ActionDef],
+    ctx: RowContext,
+    assigned: Option<&str>,
+) -> RowOut {
+    let RowContext {
+        selected,
+        height,
+        pointer,
+        was_hot,
+        blocked,
+        flash,
+    } = ctx;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+    response.widget_info(|| {
+        let names = if active.is_empty() {
+            "keine Tags".to_string()
+        } else {
+            active.join(", ")
+        };
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} ({names})", mail.subject))
+    });
+    let visible = ui.clip_rect();
+    let weak = ui.visuals().weak_text_color();
+    let text_color = ui.visuals().text_color();
+    let left = rect.left() + 12.0;
+    let right = rect.right() - 8.0;
+    let chip_top = rect.top() + 66.0;
+
+    // Lay out every chip once: their height tells how far the row has to grow when all are shown.
+    let probe = ui.painter().with_clip_rect(rect);
+    let place = |items: &mut dyn Iterator<Item = &'a ActionDef>| {
+        let (mut x, mut y) = (left, chip_top);
+        let mut bottom = chip_top;
+        let mut placed: Vec<Chip> = Vec::new();
+        for action in items {
+            let galley = probe.layout_no_wrap(action.name.clone(), egui::FontId::proportional(11.5), text_color);
+            let size = galley.size() + egui::vec2(14.0, 6.0);
+            if x > left && x + size.x > right {
+                x = left;
+                y += size.y + 5.0;
+            }
+            let chip = egui::Rect::from_min_size(egui::pos2(x, y), size);
+            bottom = bottom.max(chip.bottom());
+            placed.push(Chip {
+                action,
+                galley,
+                rect: chip,
+            });
+            x += size.x + 6.0;
+        }
+        (placed, bottom)
+    };
+    let (all_chips, all_bottom) = place(&mut actions.iter());
+    let extra = (all_bottom + 6.0 - rect.bottom()).max(0.0);
+    let extension = egui::Rect::from_min_max(rect.left_bottom(), egui::pos2(rect.right(), rect.bottom() + extra));
+
+    let inside = |r: egui::Rect| pointer.is_some_and(|p| visible.contains(p) && r.contains(p));
+    let in_extension = was_hot && inside(extension);
+    let hot = !blocked && (inside(rect) || in_extension);
+    let grown = hot && extra > 0.0;
+
+    let (chips, _) = if hot {
+        (all_chips, 0.0)
+    } else {
+        // At rest only the set ones show.
+        place(&mut actions.iter().filter(|a| active.contains(&a.name)))
+    };
+
+    // A grown row is drawn on top of everything, so it can cover the next row.
+    let overlay;
+    let painter = if grown {
+        overlay = ui
+            .ctx()
+            .layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("tag_overlay"),
+            ))
+            .with_clip_rect(visible);
+        &overlay
+    } else {
+        &probe
+    };
+    let full = if grown {
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() + extra))
+    } else {
+        rect
+    };
+
+    let dark = ui.visuals().dark_mode;
+    if grown {
+        painter.rect_filled(full, 0.0, ui.visuals().panel_fill);
+    }
+    let fill = if selected {
+        if dark {
+            egui::Color32::from_rgb(35, 60, 90)
+        } else {
+            egui::Color32::from_rgb(222, 236, 249)
+        }
+    } else if hot {
+        ui.visuals().widgets.hovered.weak_bg_fill
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    painter.rect_filled(full, 0.0, fill);
+    if flash {
+        painter.rect_filled(full, 0.0, egui::Color32::from_rgba_unmultiplied(235, 40, 40, 85));
+    }
+    painter.line_segment(
+        [full.left_bottom(), full.right_bottom()],
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    if selected {
+        painter.rect_filled(
+            egui::Rect::from_min_size(full.min, egui::vec2(3.0, full.height())),
+            0.0,
+            OUTLOOK_BLUE,
+        );
+    }
+    let chars = ((rect.width() - 20.0) / 7.0).max(10.0) as usize;
+    painter.text(
+        egui::pos2(left, rect.top() + 6.0),
+        egui::Align2::LEFT_TOP,
+        clip_chars(&sender_name(&mail.from), chars.saturating_sub(12)),
+        egui::FontId::proportional(14.5),
+        text_color,
+    );
+    painter.text(
+        egui::pos2(right, rect.top() + 7.0),
+        egui::Align2::RIGHT_TOP,
+        short_date(&mail.date),
+        egui::FontId::proportional(12.0),
+        weak,
+    );
+    painter.text(
+        egui::pos2(left, rect.top() + 24.0),
+        egui::Align2::LEFT_TOP,
+        clip_chars(&mail.subject, chars),
+        egui::FontId::proportional(13.5),
+        if selected { OUTLOOK_BLUE } else { text_color },
+    );
+    // A mail that was sent somewhere says so in place of the start of its text.
+    let (third, color) = match assigned {
+        Some(folder) => (format!("» {folder}"), OUTLOOK_BLUE),
+        None => (preview(&mail.body), weak),
+    };
+    painter.text(
+        egui::pos2(left, rect.top() + 43.0),
+        egui::Align2::LEFT_TOP,
+        clip_chars(&third, chars.saturating_sub(if assigned.is_some() { 0 } else { 14 })),
+        egui::FontId::proportional(12.0),
+        color,
+    );
+
+    // The chips: set ones in full colour; the rest only while the row is under the pointer.
+    for Chip {
+        action,
+        galley,
+        rect: chip,
+    } in &chips
+    {
+        let is_set = active.contains(&action.name);
+        let color = egui::Color32::from_rgb(action.color[0], action.color[1], action.color[2]);
+        let under_pointer = pointer.is_some_and(|p| chip.contains(p));
+        // What the action is for, as the person described it.
+        if hot && under_pointer && visible.contains(chip.center()) && !action.description.is_empty() {
+            egui::Tooltip::always_open(
+                ui.ctx().clone(),
+                ui.layer_id(),
+                egui::Id::unique("action_description"),
+                egui::PopupAnchor::Pointer,
+            )
+            .show(|ui| {
+                ui.label(&action.description);
+            });
+        }
+        let (chip_fill, chip_line, label_color) = if is_set {
+            // White on dark colours, black on light ones.
+            let [r, g, b] = action.color.map(u32::from);
+            let light = 299 * r + 587 * g + 114 * b > 160_000;
+            (
+                color,
+                color,
+                if light {
+                    egui::Color32::BLACK
+                } else {
+                    egui::Color32::WHITE
+                },
+            )
+        } else if under_pointer {
+            // A hint of what the click will do.
+            (color.gamma_multiply(0.14), color.gamma_multiply(0.7), color)
+        } else {
+            (
+                egui::Color32::from_gray(128).gamma_multiply(0.10),
+                egui::Color32::from_gray(128).gamma_multiply(0.35),
+                weak,
+            )
+        };
+        painter.rect_filled(*chip, 9.0, chip_fill);
+        painter.rect_stroke(*chip, 9.0, egui::Stroke::new(1.0, chip_line), egui::StrokeKind::Inside);
+        painter.galley_with_override_text_color(chip.min + egui::vec2(7.0, 3.0), galley.clone(), label_color);
+    }
+
+    // Clicks: the egui response only covers the slot. A click on the part that reaches over the next
+    // row never arrives there, so a row that has grown also reads the click from the input itself.
+    let clicked_at = if blocked {
+        None
+    } else if response.clicked() {
+        response.interact_pointer_pos()
+    } else if hot && ui.input(|i| i.pointer.primary_clicked()) {
+        pointer.filter(|_| inside(full))
+    } else {
+        None
+    };
+    let click = match clicked_at {
+        None => RowClick::None,
+        Some(pos) => match chips.iter().find(|c| c.rect.contains(pos)) {
+            Some(c) => RowClick::Tag(c.action.name.clone()),
+            None => RowClick::Row,
+        },
+    };
+    RowOut {
+        click,
+        hot,
+        pointer_in_extension: in_extension || (hot && inside(extension)),
+    }
+}
+
+impl MailstashApp {
+    /// Whether the marked rows are lit right now. When the warning opens they light up twice; a mail
+    /// opened from it blinks three times. Then the mark is over.
+    fn blink(&mut self, ctx: &egui::Context) -> bool {
+        const PHASE: f64 = 0.4;
+        let Some((_, since)) = &mut self.flash else {
+            return false;
+        };
+        let now = ctx.input(|i| i.time);
+        let passed = now - *since.get_or_insert(now);
+        // Lit and dark in turn; the last lit phase is the end.
+        let phases = match self.flash_seconds {
+            Some(seconds) => (seconds / PHASE).ceil(),
+            None if self.unfiled_warning.is_some() => 3.0,
+            None => 5.0,
+        };
+        if passed >= phases * PHASE {
+            self.flash = None;
+            self.flash_seconds = None;
+            // One more frame, so the last lit one does not stay on screen.
+            ctx.request_repaint();
+            return false;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        ((passed / PHASE) as u32).is_multiple_of(2)
+    }
+
+    /// The message list: sender, subject, preview, date and the tags, like Outlook.
+    pub(crate) fn show_mail_list(&mut self, ui: &mut egui::Ui, height: f32) {
+        if self.mails.is_empty() {
+            ui.weak("Keine Mails in diesem Ordner.");
+        }
+        // Rows keep this height; the one under the pointer grows over the next row (see `mail_row`).
+        let row_height = 88.0;
+        let count = self.mails.len();
+        let mut clicked: Option<(usize, Option<String>)> = None;
+        let prev_hot = self.hot_row;
+        let mut hot_now = None;
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let mut blocked = false;
+        let lit = self.blink(ui.ctx());
+        // A solid scroll bar takes its own strip at the edge. A floating one lies over the rows, and
+        // the selection and the hover highlight, which are painted later, would cover it.
+        ui.scope(|ui| {
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+            let mut list = egui::ScrollArea::vertical().id_salt("mails").max_height(height);
+            if let Some(index) = self.scroll_to.take() {
+                list = list.vertical_scroll_offset(index as f32 * (row_height + ui.spacing().item_spacing.y));
+            }
+            let shown = list.show_rows(ui, row_height, count, |ui, range| {
+                for i in range {
+                    let mail = &self.mails[i];
+                    let active: &[String] = self.session.tags.get(&mail.id).map_or(&[], Vec::as_slice);
+                    let assigned = self.assigned_folder(mail);
+                    let out = mail_row(
+                        ui,
+                        mail,
+                        active,
+                        &self.session.actions,
+                        RowContext {
+                            selected: i == self.selected,
+                            height: row_height,
+                            pointer,
+                            was_hot: prev_hot == Some(i),
+                            blocked,
+                            // Steadily lit under the pointer in the warning, else as the blinking says.
+                            flash: self.hovered_unfiled.as_ref() == Some(&mail.id)
+                                || lit && self.flash.as_ref().is_some_and(|(ids, _)| ids.contains(&mail.id)),
+                        },
+                        assigned.as_deref(),
+                    );
+                    // The enlarged part of this row lies over the next one: that one must not react.
+                    blocked = out.pointer_in_extension;
+                    if out.hot {
+                        hot_now = Some(i);
+                    }
+                    match out.click {
+                        RowClick::None => {}
+                        RowClick::Row => clicked = Some((i, None)),
+                        RowClick::Tag(tag) => clicked = Some((i, Some(tag))),
+                    }
+                }
+            });
+            let step = row_height + ui.spacing().item_spacing.y;
+            let (top, height) = (shown.state.clamped_offset().y, shown.inner_rect.height());
+            let first = (top / step).ceil() as usize;
+            let end = ((top + height - row_height) / step).floor() as usize + 1;
+            self.rows_in_view = first..end;
+        });
+        self.hot_row = hot_now;
+        if let Some((i, tag)) = clicked {
+            self.selected = i;
+            if let Some(tag) = tag {
+                self.toggle_tag(i, &tag);
+            }
+        }
+    }
+}

@@ -1,5 +1,6 @@
 //! Undo and redo. Every change the person makes is one step: it remembers what the tags, the
-//! inventory list, the drafts and the chosen folder were before and after.
+//! inventory list, the drafts and the chosen folder were before and after. Running the jobs is
+//! final: it forgets all steps, so undo never writes to the mailbox.
 
 use std::path::PathBuf;
 
@@ -7,7 +8,6 @@ use super::{Action, Level, LogEntry, Session, SessionError, now};
 use crate::actions::Effect;
 use crate::forward;
 use crate::inventory::InventoryItem;
-use crate::invoice::PaidStatus;
 use crate::mail::Mail;
 
 /// How many steps can be taken back.
@@ -29,7 +29,7 @@ type Tags = Option<Vec<String>>;
 #[derive(Default)]
 pub(super) struct Step {
     label: String,
-    /// The mail the step is about; empty for a run of jobs.
+    /// The mail the step is about.
     mail_id: String,
     subject: String,
     /// `(before, after)` for what the step changed.
@@ -49,23 +49,15 @@ struct Draft {
 }
 
 struct Moved {
-    /// The log line of the move, as the template for the lines of undo and redo. `applied` tells a
-    /// move that was made from one that was only chosen.
+    /// The log line of the choice, as the template for the lines of undo and redo.
     entry: LogEntry,
     from: String,
     to: String,
 }
 
 impl Step {
-    pub(super) fn new(label: &str) -> Self {
-        Self {
-            label: label.into(),
-            ..Self::default()
-        }
-    }
-
     /// Notes the drafts of this mail that changed since `before`.
-    pub(super) fn add_drafts(&mut self, mail: &Mail, before: Snapshot) {
+    fn add_drafts(&mut self, mail: &Mail, before: Snapshot) {
         for (address, path, old) in before.drafts {
             let new = std::fs::read_to_string(&path).ok();
             if old != new {
@@ -79,10 +71,6 @@ impl Step {
                 });
             }
         }
-    }
-
-    pub(super) fn add_move(&mut self, entry: LogEntry, from: String, to: String) {
-        self.moves.push(Moved { entry, from, to });
     }
 }
 
@@ -131,7 +119,11 @@ impl Session {
         {
             let from = before.assigned.take().unwrap_or_else(|| entry.folder_before.clone());
             if from != *to {
-                step.add_move(entry.clone(), from, to.clone());
+                step.moves.push(Moved {
+                    entry: entry.clone(),
+                    from,
+                    to: to.clone(),
+                });
             }
         }
         step.add_drafts(mail, before);
@@ -152,7 +144,7 @@ impl Session {
         });
     }
 
-    pub(super) fn push_step(&mut self, step: Step) {
+    fn push_step(&mut self, step: Step) {
         if step.tags.is_none() && step.items.is_none() && step.drafts.is_empty() && step.moves.is_empty() {
             return;
         }
@@ -215,23 +207,12 @@ impl Session {
         let word = if forward { "Wiederhergestellt" } else { "Rückgängig" };
         let note = format!("{word}: {}", describe(step));
         let mut problems: Vec<String> = Vec::new();
+        // Only choices are taken back: the mail itself has not moved.
         for moved in &step.moves {
             let target = if forward { &moved.to } else { &moved.from };
-            let made = moved.entry.applied;
-            if made && let Err(err) = self.backend.move_mail(&moved.entry.mail_id, target) {
-                problems.push(format!("{}: {err}", moved.entry.subject));
-                continue;
-            }
-            // A run that is taken back leaves its moves waiting, as they were before it.
-            let (folder, applied) = if made {
-                (moved.to.clone(), forward)
-            } else {
-                (target.clone(), false)
-            };
             self.record(LogEntry {
                 unix_time: now(),
-                action: Action::MoveTo(folder),
-                applied,
+                action: Action::MoveTo(target.clone()),
                 note: note.clone(),
                 level: Level::Info,
                 ..moved.entry.clone()
@@ -301,9 +282,6 @@ impl Session {
             subject: subject.into(),
             folder_before: String::new(),
             action,
-            suggested_folder: None,
-            overrode_suggestion: false,
-            paid: PaidStatus::Unknown,
             net_cents: None,
             applied: true,
             note,

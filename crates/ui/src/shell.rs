@@ -1,0 +1,344 @@
+//! The frame around the tabs: menu bar, ribbon and status line.
+
+use crate::*;
+
+impl MailstashApp {
+    /// Draws the whole window content into `ui` and runs the commands the user triggered.
+    ///
+    /// Kept apart from `eframe::App` so tests can draw it with `egui_kittest` without a window.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        let mut commands = Vec::new();
+        self.log_finished_edits(ui);
+        self.handle_undo_keys(ui);
+        self.show_menu_bar(ui, &mut commands);
+        self.show_header(ui);
+        self.show_unfiled_warning(ui.ctx());
+        self.show_run_question(ui.ctx());
+        self.show_action_dialog(ui.ctx());
+        self.show_delete_question(ui.ctx());
+        if ui.input(|i| i.key_pressed(egui::Key::F9)) {
+            self.receive();
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.tab, Tab::Mailbox, "Postfach");
+            ui.selectable_value(&mut self.tab, Tab::Inventory, "Inventar");
+            let jobs = self.session.jobs().len();
+            let label = if jobs == 0 {
+                "Jobliste".to_string()
+            } else {
+                format!("Jobliste ({jobs})")
+            };
+            ui.selectable_value(&mut self.tab, Tab::Jobs, label);
+            ui.selectable_value(&mut self.tab, Tab::Actions, "Aktionen");
+            ui.selectable_value(&mut self.tab, Tab::Log, "Log");
+        });
+        ui.separator();
+        // The status line has its place at the bottom edge, whatever the tab holds; the tab gets what
+        // is above it and is cut off there. No scroll area around the page: every column scrolls on
+        // its own, and when one reaches its end the others must stay where they are.
+        let all = ui.available_rect_before_wrap();
+        let split = (all.bottom() - FOOTER_HEIGHT).max(all.top());
+        let body = egui::Rect::from_min_max(all.min, egui::pos2(all.right(), split));
+        let footer = egui::Rect::from_min_max(egui::pos2(all.left(), split), all.max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            ui.shrink_clip_rect(body);
+            match self.tab {
+                Tab::Mailbox => self.show_mailbox(ui),
+                Tab::Jobs => self.show_jobs(ui),
+                Tab::Actions => self.show_actions(ui),
+                Tab::Inventory => self.show_inventory_tab(ui),
+                Tab::Log => self.show_log(ui),
+            }
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
+            ui.separator();
+            self.show_footer(ui);
+        });
+
+        for command in commands {
+            self.state.apply(command.clone());
+            if let Command::SetTheme(theme) = command {
+                apply_theme(ui.ctx(), theme);
+            }
+        }
+    }
+
+    /// The status line: on the left the last message, on the right the numbers to work with, the
+    /// shortcuts and the version or the update that is waiting.
+    pub(crate) fn show_footer(&mut self, ui: &mut egui::Ui) {
+        let size = egui::vec2(ui.available_width(), FOOTER_LINE);
+        let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, right_to_left, |ui| {
+            ui.set_min_size(size);
+            self.show_footer_version(ui);
+            keyboard_sign(ui).on_hover_text(SHORTCUTS);
+            ui.separator();
+            let jobs = self.session.jobs().len();
+            if jobs > 0 {
+                let word = if jobs == 1 { "Job" } else { "Jobs" };
+                let button = egui::Button::new(format!("{jobs} {word} offen")).frame(false);
+                if ui.add(button).on_hover_text("Jobliste öffnen").clicked() {
+                    self.tab = Tab::Jobs;
+                }
+                ui.weak("·");
+            }
+            let count = self.mails.len();
+            let position = if count == 0 {
+                "keine Mails".to_string()
+            } else {
+                format!("{} von {count}", self.selected + 1)
+            };
+            ui.label(position);
+
+            // The newest log line takes what is left; without one, the message.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let (line, level) = match self.session.log.last() {
+                    Some(entry) => (log_line(entry), entry.level),
+                    None => (self.message.clone(), Level::Info),
+                };
+                if line.is_empty() {
+                    return;
+                }
+                ui.strong("Log:");
+                // Only what went wrong is coloured; the level is a word of the line.
+                let mut text = egui::RichText::new(&line);
+                match level {
+                    Level::Error => text = text.color(ui.visuals().error_fg_color),
+                    Level::Warning => text = text.color(ui.visuals().warn_fg_color),
+                    Level::Info => {}
+                }
+                let button = egui::Button::new(text).frame(false).truncate();
+                if ui.add(button).on_hover_text(&line).clicked() {
+                    self.tab = Tab::Log;
+                }
+            });
+        });
+    }
+
+    /// The version at the very right; a waiting update takes its place.
+    pub(crate) fn show_footer_version(&mut self, ui: &mut egui::Ui) {
+        match self.updater.poll().clone() {
+            Status::Available { version, .. } => {
+                if ui.small_button(format!("Update auf {version}")).clicked() {
+                    self.updater.download(true);
+                }
+            }
+            Status::Downloading { version } => {
+                ui.weak(format!("Lädt {version}…"));
+            }
+            Status::Ready { version } => {
+                if ui.small_button(format!("Neu starten für {version}")).clicked() {
+                    self.updater.install_and_restart();
+                }
+            }
+            _ => {
+                ui.weak(format!("v{}", mailstash_core::version()));
+            }
+        }
+        if matches!(self.updater.status(), Status::Restarting) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// The menu bar at the very top. "Datei" holds what is done to the whole program: opening a
+    /// source, the demo mailbox, the export and quitting; "Einstellungen" is a menu of its own.
+    pub(crate) fn show_menu_bar(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("Datei", |ui| {
+                ui.set_width(MENU_WIDTH);
+                if cfg!(debug_assertions) && ui.button("Demo-Postfach laden").clicked() {
+                    self.load_demo();
+                    ui.close();
+                }
+                if ui.button("Inventar als CSV speichern").clicked() {
+                    self.message = match std::fs::write("inventar.csv", self.session.inventory.to_csv()) {
+                        Ok(()) => {
+                            self.session.event("Inventar als inventar.csv gespeichert", None);
+                            let path = std::path::absolute("inventar.csv").unwrap_or_else(|_| "inventar.csv".into());
+                            format!("Gespeichert: {}", path.display())
+                        }
+                        Err(err) => {
+                            let text = format!("Speichern fehlgeschlagen: {err}");
+                            self.session.report(Level::Error, text.clone(), None);
+                            text
+                        }
+                    };
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Beenden").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            // The settings are a menu of their own, next to "Datei".
+            ui.menu_button("Einstellungen", |ui| {
+                ui.set_width(MENU_WIDTH);
+                ui.horizontal(|ui| {
+                    ui.label("Theme");
+                    for (theme, name) in [
+                        (Theme::System, "System"),
+                        (Theme::Light, "Hell"),
+                        (Theme::Dark, "Dunkel"),
+                    ] {
+                        if ui.selectable_label(self.state.theme == theme, name).clicked() {
+                            commands.push(Command::SetTheme(theme));
+                        }
+                    }
+                });
+                ui.separator();
+                self.show_mcp_setting(ui, commands);
+                ui.separator();
+                ui.scope(|ui| {
+                    ui.set_min_height(UPDATES_HEIGHT);
+                    self.show_updates(ui, commands);
+                });
+            });
+            // What protects the mailbox stays in sight: test or production, and the live switch.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.show_mode(ui);
+            });
+        });
+    }
+
+    /// The switch for the MCP server, and the line that connects Claude Code to it.
+    fn show_mcp_setting(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
+        ui.horizontal(|ui| {
+            let mut on = self.state.mcp;
+            let hint = "Eine KI auf diesem Rechner darf Mails lesen, zeigen und vorbereiten, aber keine Jobs ausführen";
+            if ui
+                .checkbox(&mut on, "MCP-Server (KI-Zugriff)")
+                .on_hover_text(hint)
+                .changed()
+            {
+                commands.push(Command::SetMcp(on));
+            }
+            if let Some(server) = &self.mcp_server
+                && ui
+                    .button("Befehl kopieren")
+                    .on_hover_text("Verbindet Claude Code mit Mailstash (enthält den Zugangsschlüssel)")
+                    .clicked()
+            {
+                ui.ctx().copy_text(server.connect_command());
+            }
+        });
+    }
+
+    /// Test or production. Laid out from the right.
+    pub(crate) fn show_mode(&mut self, ui: &mut egui::Ui) {
+        let (text, color) = if self.session.backend().is_production() {
+            (" PRODUKTIV ", egui::Color32::RED)
+        } else {
+            (" Test ", egui::Color32::from_rgb(30, 120, 60))
+        };
+        ui.label(
+            egui::RichText::new(text)
+                .color(egui::Color32::WHITE)
+                .background_color(color),
+        )
+        .on_hover_text(self.session.backend().label());
+    }
+
+    /// The ribbon with the large buttons.
+    pub(crate) fn show_header(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ribbon_button(ui, "Synchronisieren", "Neue Mails holen (F9)", sync_icon).clicked() {
+                self.receive();
+            }
+            let (moves, forwards) = self.session.runnable_jobs();
+            let hint = format!("{moves} verschieben, {forwards} weiterleiten (Entwurf) – danach kein Rückgängig");
+            let clicked = ui
+                .add_enabled_ui(moves + forwards > 0, |ui| {
+                    ribbon_button(ui, "Jobs ausführen", &hint, run_icon).clicked()
+                })
+                .inner;
+            if clicked {
+                self.start_jobs();
+            }
+            ui.separator();
+            for redo in [false, true] {
+                let (label, keys, step) = if redo {
+                    ("Wiederherstellen", "Strg+Y", self.session.redo_label())
+                } else {
+                    ("Rückgängig", "Strg+Z", self.session.undo_label())
+                };
+                let hint = step
+                    .as_ref()
+                    .map_or_else(|| keys.to_string(), |s| format!("{s} ({keys})"));
+                let icon = if redo { redo_icon } else { undo_icon };
+                let clicked = ui
+                    .add_enabled_ui(step.is_some(), |ui| ribbon_button(ui, label, &hint, icon).clicked())
+                    .inner;
+                if clicked {
+                    self.step_history(redo);
+                }
+            }
+        });
+    }
+
+    /// The update section: what is going on, and the one button that moves it on.
+    pub(crate) fn show_updates(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
+        let status = self.updater.poll().clone();
+        let mut restart = false;
+        ui.horizontal(|ui| match &status {
+            Status::Unavailable(_) | Status::UpToDate | Status::Idle | Status::Failed(_) => {
+                if !matches!(status, Status::Unavailable(_)) && ui.button("Check for updates").clicked() {
+                    self.updater.check();
+                }
+            }
+            Status::Checking => {
+                ui.spinner();
+                ui.label("Checking for updates…");
+            }
+            Status::Available { version, .. } => {
+                if ui.button(format!("Update to {version} and restart")).clicked() {
+                    self.updater.download(true);
+                }
+            }
+            Status::Downloading { version } => {
+                ui.spinner();
+                ui.label(format!("Downloading {version}…"));
+            }
+            Status::Ready { version } => {
+                if ui.button(format!("Restart to finish update to {version}")).clicked() {
+                    restart = true;
+                }
+            }
+            Status::Restarting => {
+                ui.label("Restarting…");
+            }
+        });
+        match &status {
+            Status::UpToDate => {
+                ui.label("Programm ist aktuell.");
+            }
+            Status::Failed(why) => {
+                let text = format!("Update failed: {why}");
+                let line = egui::RichText::new(&text).color(ui.visuals().error_fg_color);
+                ui.add(egui::Label::new(line).truncate()).on_hover_text(text);
+            }
+            Status::Unavailable(why) => {
+                let text = format!("Updates off: {why}.");
+                ui.add(egui::Label::new(egui::RichText::new(&text).weak()).truncate())
+                    .on_hover_text(text);
+            }
+            _ => {}
+        }
+        if !matches!(status, Status::Unavailable(_)) {
+            let mut at_start = self.state.check_updates_at_start;
+            if ui
+                .checkbox(&mut at_start, "Check for updates when Mailstash starts")
+                .changed()
+            {
+                commands.push(Command::SetCheckUpdatesAtStart(at_start));
+            }
+        }
+        if restart {
+            self.updater.install_and_restart();
+        }
+        if matches!(self.updater.status(), Status::Restarting) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
