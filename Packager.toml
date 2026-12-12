@@ -6,7 +6,7 @@ product-name = "Mailstash"
 # Reverse-DNS id, fixed before the first public release: changing it later makes installers treat
 # the app as a different one.
 identifier = "io.github.roggiii.mailstash"
-version = "0.1.2"
+version = "0.2.0"
 description = "Mailstash desktop app"
 authors = ["Mailstash contributors"]
 license-file = "LICENSE-MIT"
