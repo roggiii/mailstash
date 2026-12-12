@@ -1,0 +1,11 @@
+From: Zubehör Online <orders@zubehoer.example>
+To: info@firma.example
+Subject: Rechnung zu Ihrer Bestellung 4471
+Date: Tue, 9 Dec 2026 16:20:00 +0100
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Rechnung Nr. 4471
+3 x USB-Kabel 2m    4,20    12,60 EUR
+Nettobetrag: 12,60 EUR
+Per PayPal bezahlt.

@@ -1,0 +1,10 @@
+From: Strom & Co <kunden@strom.example>
+To: info@firma.example
+Subject: Rechnung Dezember
+Date: Fri, 5 Dec 2026 07:45:00 +0100
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Rechnungsnummer: S-77
+Nettobetrag: 84,03 EUR
+Der Betrag wird per Lastschrift eingezogen. Zahlbar bis 20.12.2026.

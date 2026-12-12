@@ -1,0 +1,25 @@
+[package]
+name = "mailstash-core"
+description = "Mailstash state and commands, free of any UI toolkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+encoding_rs = "0.8.44"
+hayro = "0.10.0"
+mail-parser = "0.11.9"
+outlook-pst = "1.2.0"
+pdf-extract = "0.12.1"
+regex = "1.13.2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

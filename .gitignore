@@ -1,0 +1,17 @@
+/target
+/dist
+*.log
+
+# real mails: never commit
+samples/echt/
+*.pst
+*.msg
+*.ost
+mailstash-log.jsonl
+inventar.csv
+tags.json
+inventar.json
+ansicht.json
+aktionen.json
+ordner.txt
+ausgang/

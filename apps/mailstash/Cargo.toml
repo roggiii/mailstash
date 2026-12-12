@@ -1,0 +1,18 @@
+[package]
+name = "mailstash"
+description = "Mailstash desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mailstash-core = { workspace = true }
+mailstash-ui = { workspace = true }
+mailstash-update = { workspace = true }
+egui = { workspace = true }
+# wgpu draws; OpenGL (glow) is the fallback on old GPUs and drivers.
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "glow", "accesskit", "wayland", "x11", "persistence"] }

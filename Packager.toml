@@ -1,0 +1,19 @@
+﻿# Installer definition for `cargo packager` (https://github.com/crabnebula-dev/cargo-packager).
+# One file produces the native package of the platform it runs on:
+#   Windows -> NSIS setup.exe and WiX MSI, macOS -> .dmg, Linux -> .deb and .AppImage
+name = "mailstash"
+product-name = "Mailstash"
+# Reverse-DNS id, fixed before the first public release: changing it later makes installers treat
+# the app as a different one.
+identifier = "io.github.roggiii.mailstash"
+version = "0.1.2"
+description = "Mailstash desktop app"
+authors = ["Mailstash contributors"]
+license-file = "LICENSE-MIT"
+out-dir = "dist"
+binaries-dir = "target/release"
+binaries = [{ path = "mailstash", main = true }]
+icons = ["assets/icon.png"]
+
+# Per-platform choice; `cargo packager --formats` overrides it.
+formats = ["nsis", "wix", "dmg", "deb", "appimage"]

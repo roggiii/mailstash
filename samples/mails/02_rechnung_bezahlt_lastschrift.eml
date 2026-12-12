@@ -1,0 +1,13 @@
+From: Shop AG <service@shop.example>
+To: info@firma.example
+Subject: Ihre Rechnung 99
+Date: Tue, 2 Dec 2026 10:15:00 +0100
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Vielen Dank für Ihre Bestellung.
+
+Rechnung Nr. 99
+1 Laptop-Tasche    41,18    41,18 EUR
+Nettobetrag: 41,18 EUR
+Der Betrag wurde per Lastschrift bereits bezahlt.
