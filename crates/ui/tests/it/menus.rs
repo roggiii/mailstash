@@ -11,7 +11,10 @@ fn datei_and_einstellungen_are_two_menus_next_to_each_other() {
     h.get_by_label("Datei").click();
     h.run();
     assert!(h.query_by_label("Quelle öffnen...").is_none());
-    h.get_by_label("Demo-Postfach laden");
+    assert!(
+        h.query_by_label("Demo-Postfach laden").is_none(),
+        "it is in the debug menu"
+    );
     h.get_by_label("Inventar als CSV speichern");
     h.get_by_label("Beenden");
     assert!(h.query_by_label("Theme").is_none(), "the settings are not inside Datei");
@@ -32,25 +35,41 @@ fn the_einstellungen_menu_opens_on_its_own_with_theme_and_updates() {
 }
 
 #[test]
-fn the_datei_menu_has_a_fixed_width() {
+fn a_submenu_is_as_wide_as_its_menu() {
     let mut h = harness();
     h.run();
-    h.get_by_label("Datei").click();
+    h.get_by_label("Einstellungen").click();
     h.run();
-    // The entries fill the menu, so their width is the menu's.
-    for entry in ["Demo-Postfach laden", "Beenden"] {
+    h.get_by_label_contains("Debug").click();
+    h.run();
+    for entry in ["Demo-Postfach laden", "Update simulieren"] {
         let width = h.get_by_label(entry).rect().width();
         assert!((width - 380.0).abs() < 1.0, "{entry}: {width}");
     }
 }
 
 #[test]
-fn the_demo_mailbox_can_be_loaded_from_the_datei_menu() {
+fn the_datei_menu_has_a_fixed_width() {
+    let mut h = harness();
+    h.run();
+    h.get_by_label("Datei").click();
+    h.run();
+    // The entries fill the menu, so their width is the menu's.
+    for entry in ["Inventar als CSV speichern", "Beenden"] {
+        let width = h.get_by_label(entry).rect().width();
+        assert!((width - 380.0).abs() < 1.0, "{entry}: {width}");
+    }
+}
+
+#[test]
+fn the_demo_mailbox_can_be_loaded_from_the_debug_menu() {
     let mut h = harness();
     let temp = tempfile::tempdir().expect("temp folder");
     h.state_mut().demo_dir = temp.path().join("demo");
     h.state_mut().session.inventory.items.clear();
-    h.get_by_label("Datei").click();
+    h.get_by_label("Einstellungen").click();
+    h.run();
+    h.get_by_label_contains("Debug").click();
     h.run();
     h.get_by_label("Demo-Postfach laden").click();
     h.run();

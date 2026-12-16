@@ -14,7 +14,8 @@ folder it goes to, and read the positions of its invoice onto an inventory list.
 - The mailbox is not connected yet: the only mails are those of the demo mailbox in debug builds.
 - The installed program keeps its log, tags, inventory and settings in `%APPDATA%\Mailstash`; a
   debug build uses the folder it is started in.
-- Debug builds have a demo mailbox: the folder `demo/`, created with the invented invoices. Own
+- Debug builds have a demo mailbox: the folder `demo/`, created with the invented invoices. Einstellungen → Debug
+  (only there in debug builds) loads it again and can simulate an update. Own
   `.eml` files can be added to it.
 - Real mail stays out of the repository. All mails in `samples/` are invented.
 
@@ -55,7 +56,7 @@ What a change sets off:
 |---|---|
 | `crates/core` | Mail sources, invoice reading, jobs, undo, `Command` and `State`; knows nothing about the UI. Unit tests live in the module. |
 | `crates/connect` | Connections to mail servers, one module per kind behind the `Connector` trait. So far Microsoft 365 (Graph), it tests the rights and reads the newest mails of an inbox; the only change on the server is moving a mail when the jobs are run. |
-| `crates/ui` | The egui interface. `MailstashApp::show` draws into a `Ui`, so tests run without a window. |
+| `crates/ui` | The egui interface; its design rules are in `UI-design.md`. `MailstashApp::show` draws into a `Ui`, so tests run without a window. |
 | `crates/ui/tests/it` | Integration tests with `egui_kittest` (one test binary per crate). |
 | `crates/update` | The self-updater (see below). |
 | `apps/mailstash` | The executable app (`main.rs`). `--simulate_mails` starts it on invented mails instead of the mailbox. |
@@ -96,8 +97,8 @@ change it once users have installed the app.
 
 ## Automatic updates (own code, `crates/update`)
 
-On start (can be switched off) the app checks the GitHub releases, offers "Update to x.y.z and
-restart" and replaces itself after one click. Security:
+On start (can be switched off) the app checks the GitHub releases, opens a window that offers the
+new version, shows the download progress and replaces itself after one click. Security:
 
 - HTTPS only, to `api.github.com`, `github.com/<repo>/releases/download/` and GitHub's download hosts.
 - Every update package must be signed with **Ed25519** (file name and contents). The public key is
