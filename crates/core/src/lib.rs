@@ -14,6 +14,7 @@ pub mod pdf;
 pub mod pst;
 pub mod session;
 pub mod smime;
+pub mod snapshot;
 
 use serde::{Deserialize, Serialize};
 

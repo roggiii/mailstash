@@ -15,4 +15,4 @@ mailstash-ui = { workspace = true }
 mailstash-update = { workspace = true }
 egui = { workspace = true }
 # wgpu draws; OpenGL (glow) is the fallback on old GPUs and drivers.
-eframe = { workspace = true, features = ["default_fonts", "wgpu", "glow", "accesskit", "wayland", "x11", "persistence"] }
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "glow", "accesskit", "wayland", "x11", "persistence", "clipboard", "links"] }

@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+mailstash-connect = { workspace = true }
 mailstash-core = { workspace = true }
 mailstash-update = { workspace = true }
 egui = { workspace = true }
@@ -21,6 +22,7 @@ base64.workspace = true
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
+mailstash-connect = { workspace = true, features = ["test-mail"] }
 egui_kittest = { workspace = true }
 tempfile.workspace = true
 serde_json.workspace = true

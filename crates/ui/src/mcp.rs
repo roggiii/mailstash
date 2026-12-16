@@ -133,6 +133,24 @@ fn tools() -> Value {
         tool("list_jobs", "Was darauf wartet, ausgeführt zu werden.", json!({}), &[]),
         tool("list_inventory", "Die Inventarliste.", json!({}), &[]),
         tool(
+            "list_mailboxes",
+            "Die angelegten Postfächer, welches geöffnet ist und die letzte Meldung des Programms.",
+            json!({}),
+            &[]
+        ),
+        tool(
+            "open_mailbox",
+            "Öffnet ein Postfach, dessen Anmeldung gespeichert ist. Läuft im Hintergrund: mit list_mailboxes nachsehen.",
+            json!({ "name": text }),
+            &["name"],
+        ),
+        tool(
+            "synchronize",
+            "Holt neue Mails (wie F9). Läuft im Hintergrund.",
+            json!({}),
+            &[]
+        ),
+        tool(
             "strike_position",
             "Streicht eine Inventarposition einer Mail durch (skipped=false nimmt das zurück). index zählt je Mail ab 0.",
             json!({ "id": id, "index": { "type": "integer" }, "skipped": { "type": "boolean" } }),
@@ -273,6 +291,9 @@ impl MailstashApp {
             "list_folders" | "list_mails" | "read_mail" | "list_actions" | "list_jobs" | "list_inventory"
             | "get_log" => self.look(name, args),
             "show_mail" | "open_pdf" | "blink" | "open_tab" => self.point(name, args),
+            "list_mailboxes" => Ok(self.mailboxes()),
+            "open_mailbox" => self.want_mailbox(required(args, "name")?),
+            "synchronize" => Ok(self.want_sync()),
             "set_action" | "set_folder" | "remove_move" | "strike_position" | "edit_position" | "add_position"
             | "undo" | "redo" => {
                 let done = self.change(name, args)?;

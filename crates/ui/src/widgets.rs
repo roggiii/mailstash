@@ -60,7 +60,18 @@ pub(crate) fn ribbon_button(
     hint: &str,
     icon: fn(&egui::Painter, egui::Rect),
 ) -> egui::Response {
-    let width = text_width(ui, std::iter::once(label), 64.0, 200.0) + 12.0;
+    let width = text_width(ui, std::iter::once(label), 64.0, 200.0);
+    ribbon_button_wide(ui, width, label, hint, icon)
+}
+
+/// A ribbon button of a given width; a label that does not fit is cut off with "…".
+pub(crate) fn ribbon_button_wide(
+    ui: &mut egui::Ui,
+    width: f32,
+    label: &str,
+    hint: &str,
+    icon: fn(&egui::Painter, egui::Rect),
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 54.0), egui::Sense::click());
     let visuals = ui.style().interact(&response);
     if response.hovered() || response.has_focus() {
@@ -71,16 +82,43 @@ pub(crate) fn ribbon_button(
         ui.painter(),
         egui::Rect::from_center_size(middle, egui::vec2(28.0, 22.0)),
     );
-    ui.painter().text(
-        egui::pos2(rect.center().x, rect.bottom() - 11.0),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(13.0),
-        visuals.text_color(),
-    );
+    let color = visuals.text_color();
+    let font = egui::FontId::proportional(13.0);
+    let mut text = egui::text::LayoutJob::simple_singleline(label.to_string(), font, color);
+    text.wrap = egui::text::TextWrapping::truncate_at_width(width - 8.0);
+    let text = ui.painter().layout_job(text);
+    let at = egui::pos2(rect.center().x, rect.bottom() - 11.0) - text.size() / 2.0;
+    ui.painter().galley(at, text, color);
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     response.on_hover_text(hint).on_disabled_hover_text(hint)
+}
+
+/// The narrow button beside a ribbon button that drops its menu.
+pub(crate) fn drop_button(ui: &mut egui::Ui, name: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 54.0), egui::Sense::click());
+    let visuals = ui.style().interact(&response);
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 4.0, visuals.weak_bg_fill);
+    }
+    let middle = egui::pos2(rect.center().x, rect.top() + 18.0);
+    let points = [(-4.0, -2.0), (4.0, -2.0), (0.0, 3.0)].map(|(x, y)| middle + egui::vec2(x, y));
+    let arrow = egui::Shape::convex_polygon(points.to_vec(), visuals.text_color(), egui::Stroke::NONE);
+    ui.painter().add(arrow);
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    response.on_hover_text(name)
+}
+
+/// Two mail servers one above the other, each with its light.
+pub(crate) fn mailboxes_icon(painter: &egui::Painter, area: egui::Rect) {
+    let line = egui::Stroke::new(1.8, OUTLOOK_BLUE);
+    for y in [-5.5, 5.5] {
+        let middle = area.center() + egui::vec2(0.0, y);
+        let body = egui::Rect::from_center_size(middle, egui::vec2(22.0, 8.0));
+        painter.rect_stroke(body, 2.0, line, egui::StrokeKind::Middle);
+        painter.circle_filled(middle + egui::vec2(6.0, 0.0), 1.6, OUTLOOK_BLUE);
+    }
 }
 
 /// An arrow bending back to the left.

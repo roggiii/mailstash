@@ -302,7 +302,38 @@ impl MailstashApp {
     }
 
     /// The message list: sender, subject, preview, date and the tags, like Outlook.
+    /// Which folder is worked on: the list shows its mails.
+    fn show_folder_choice(&mut self, ui: &mut egui::Ui) {
+        let name = |folder: &str| match folder.split_once('/') {
+            Some((first, rest)) => format!("{}/{rest}", folder_label(first)),
+            None => folder_label(folder).to_string(),
+        };
+        let folders = self.session.folders().unwrap_or_default();
+        let mut chosen = self.folder.clone();
+        ui.add_enabled_ui(!self.is_fetching(), |ui| {
+            ui.horizontal(|ui| {
+                let label = ui.label("Ordner");
+                egui::ComboBox::from_id_salt("work_folder")
+                    .width(ui.available_width() - 8.0)
+                    .selected_text(name(&self.folder))
+                    .show_ui(ui, |ui| {
+                        for folder in &folders {
+                            ui.selectable_value(&mut chosen, folder.clone(), name(folder));
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+        });
+        if chosen != self.folder {
+            self.work_in(chosen, ui.ctx());
+        }
+    }
+
     pub(crate) fn show_mail_list(&mut self, ui: &mut egui::Ui, height: f32) {
+        let top = ui.cursor().top();
+        self.show_folder_choice(ui);
+        let height = height - (ui.cursor().top() - top);
         if self.mails.is_empty() {
             ui.weak("Keine Mails in diesem Ordner.");
         }
@@ -313,6 +344,8 @@ impl MailstashApp {
         let prev_hot = self.hot_row;
         let mut hot_now = None;
         let pointer = ui.input(|i| i.pointer.hover_pos());
+        // The rows read the pointer themselves: it does not count while a window or menu is over them.
+        let pointer = pointer.filter(|p| ui.ctx().layer_id_at(*p) == Some(ui.layer_id()));
         let mut blocked = false;
         let lit = self.blink(ui.ctx());
         // A solid scroll bar takes its own strip at the edge. A floating one lies over the rows, and

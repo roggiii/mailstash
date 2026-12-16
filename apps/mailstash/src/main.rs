@@ -36,6 +36,9 @@ fn main() -> eframe::Result {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(err) => eprintln!("mailstash: the window icon could not be read: {err}"),
     }
+    // Invented mails instead of the mailbox, also in an installed program.
+    let simulate = std::env::args().any(|arg| arg == "--simulate_mails");
+
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -43,7 +46,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Mailstash",
         options,
-        Box::new(|cc| Ok(Box::new(mailstash_ui::MailstashApp::new(cc)))),
+        Box::new(move |cc| {
+            let mut app = mailstash_ui::MailstashApp::new(cc);
+            if simulate {
+                app.simulate_mails();
+            }
+            Ok(Box::new(app))
+        }),
     )
 }
 

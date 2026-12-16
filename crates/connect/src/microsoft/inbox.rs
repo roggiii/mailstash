@@ -1,0 +1,255 @@
+//! The opened mailbox: lists folders and the inbox, fetches mails as MIME and moves them. Apart
+//! from moving and renewing the token only `GET`.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use super::{Account, GRAPH, Token, Web, encode, refreshed};
+use crate::{Connection, Fetched, Keep};
+
+/// How many of the newest mails of the inbox are shown.
+const NEWEST: usize = 50;
+/// Folders deeper than this are left out.
+const DEEPEST: usize = 8;
+/// What every list of folders asks for.
+const FOLDER_FIELDS: &str = "$top=100&$select=id,displayName,childFolderCount";
+
+pub(super) struct Inbox {
+    web: Arc<dyn Web>,
+    tenant: String,
+    client: String,
+    /// The address shown, and where Graph has the mailbox.
+    mailbox: String,
+    root: String,
+    scopes: &'static str,
+    token: Token,
+    /// Folder path to the id Graph knows it by.
+    ids: HashMap<String, String>,
+    /// The folder mails are fetched from.
+    folder: String,
+    keep: Option<Keep>,
+    fingerprint: String,
+    remark: Option<String>,
+}
+
+impl Inbox {
+    pub(super) fn new(web: Arc<dyn Web>, account: &Account, mailbox: String, token: Token) -> Self {
+        Self {
+            web,
+            tenant: account.tenant.to_string(),
+            client: account.client.to_string(),
+            mailbox,
+            root: account.root(),
+            scopes: account.open_scopes(),
+            token,
+            ids: HashMap::new(),
+            folder: "Inbox".into(),
+            keep: None,
+            fingerprint: String::new(),
+            remark: None,
+        }
+    }
+
+    /// What [`Connection::remark`] says and where the sign-in is kept.
+    pub(super) fn keep(&mut self, keep: Option<Keep>, fingerprint: String, remark: Option<String>) {
+        (self.keep, self.fingerprint, self.remark) = (keep, fingerprint, remark);
+    }
+
+    fn renew(&mut self) -> Result<(), String> {
+        let again = || "Die Anmeldung ist abgelaufen: das Postfach neu öffnen.".to_string();
+        let refresh = self.token.refresh.clone().ok_or_else(again)?;
+        let web = self.web.as_ref();
+        self.token = refreshed(web, &self.tenant, &self.client, self.scopes, &refresh)??;
+        // Microsoft gives a new one each time. Not put back once the person has taken it away.
+        if let Some(keep) = &self.keep
+            && keep.vault.load(&keep.id).is_some()
+            && let Some(refresh) = &self.token.refresh
+            && let Err(why) = keep.vault.store(&keep.id, &format!("{}\n{refresh}", self.fingerprint))
+        {
+            self.remark = Some(format!("Anmeldung nicht gespeichert: {why}"));
+        }
+        Ok(())
+    }
+
+    /// The body at `url`; an expired token is renewed once. `what` names the request in an error.
+    fn get(&mut self, what: &str, url: &str) -> Result<Vec<u8>, String> {
+        let mut answer = self.web.get_bytes(url, &self.token.access)?;
+        if answer.0 == 401 {
+            self.renew()?;
+            answer = self.web.get_bytes(url, &self.token.access)?;
+        }
+        let (status, body) = answer;
+        if status == 200 {
+            return Ok(body);
+        }
+        Err(format!("{what} von {}: HTTP {status}{}", self.mailbox, reason(&body)))
+    }
+}
+
+impl Inbox {
+    /// All entries of a list, page after page.
+    fn all(&mut self, what: &str, url: String) -> Result<Vec<Value>, String> {
+        let mut entries = Vec::new();
+        let mut next = Some(url);
+        while let Some(url) = next {
+            let body = self.get(what, &url)?;
+            let mut page: Value = serde_json::from_slice(&body).map_err(|_| format!("{what} nicht lesbar"))?;
+            match page["value"].take() {
+                Value::Array(list) => entries.extend(list),
+                _ => return Err(format!("{what} nicht lesbar")),
+            }
+            // The token goes to Graph only, whatever the answer names.
+            next = page["@odata.nextLink"]
+                .as_str()
+                .filter(|link| link.starts_with(&format!("{GRAPH}/")))
+                .map(str::to_string);
+        }
+        Ok(entries)
+    }
+
+    /// Adds these folders and what is inside them to `out`, below `parent`.
+    fn walk(&mut self, list: Vec<Value>, parent: &str, inbox: &str, out: &mut Vec<String>) -> Result<(), String> {
+        for folder in list {
+            let id = folder["id"].as_str().unwrap_or_default();
+            let name = folder["displayName"].as_str().unwrap_or_default().replace('/', "-");
+            if id.is_empty() || name.is_empty() {
+                continue;
+            }
+            let path = if parent.is_empty() && id == inbox {
+                "Inbox".to_string()
+            } else if parent.is_empty() {
+                name
+            } else {
+                format!("{parent}/{name}")
+            };
+            out.push(path.clone());
+            self.ids.insert(path.clone(), id.to_string());
+            let depth = path.matches('/').count() + 1;
+            if folder["childFolderCount"].as_u64().unwrap_or(0) > 0 && depth < DEEPEST {
+                let url = format!("{}/mailFolders/{}/childFolders?{FOLDER_FIELDS}", self.root, encode(id));
+                let inside = self.all("Liste der Ordner", url)?;
+                self.walk(inside, &path, inbox, out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What Graph says about a refused request: its error code and sentence.
+fn reason(body: &[u8]) -> String {
+    let json: Value = serde_json::from_slice(body).unwrap_or_default();
+    let text: Vec<&str> = [&json["error"]["code"], &json["error"]["message"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if text.is_empty() {
+        " ohne Begründung".to_string()
+    } else {
+        format!(" – {}", text.join(": "))
+    }
+}
+
+impl Connection for Inbox {
+    fn move_mail(&mut self, id: &str, folder: &str) -> Result<(), String> {
+        let target = self
+            .ids
+            .get(folder)
+            .ok_or_else(|| format!("Ordner {folder} gibt es im Postfach nicht"))?;
+        let body = serde_json::json!({ "destinationId": target }).to_string();
+        let url = format!("{}/messages/{}/move", self.root, encode(id));
+        let mut answer = self.web.post_json(&url, &self.token.access, &body)?;
+        if answer.0 == 401 {
+            self.renew()?;
+            answer = self.web.post_json(&url, &self.token.access, &body)?;
+        }
+        match answer {
+            (200 | 201, _) => Ok(()),
+            (status, body) => Err(format!("Nicht verschoben: HTTP {status}{}", reason(&body))),
+        }
+    }
+
+    fn locate(&mut self, id: &str) -> Result<Option<String>, String> {
+        let url = format!("{}/messages/{}?$select=parentFolderId", self.root, encode(id));
+        let mut answer = self.web.get_bytes(&url, &self.token.access)?;
+        if answer.0 == 401 {
+            self.renew()?;
+            answer = self.web.get_bytes(&url, &self.token.access)?;
+        }
+        match answer {
+            (404, _) => Ok(None),
+            (200, body) => {
+                let mail: Value = serde_json::from_slice(&body).unwrap_or_default();
+                let parent = mail["parentFolderId"].as_str().ok_or("Ordner der Mail nicht lesbar")?;
+                let path = self.ids.iter().find(|(_, id)| *id == parent);
+                Ok(Some(path.map_or("einem anderen Ordner", |(path, _)| path).to_string()))
+            }
+            (status, body) => Err(format!("Mail nicht gefunden: HTTP {status}{}", reason(&body))),
+        }
+    }
+
+    fn mail(&mut self, id: &str) -> Result<Vec<u8>, String> {
+        let url = format!("{}/messages/{}/$value", self.root, encode(id));
+        self.get("Inhalt einer Mail", &url)
+    }
+
+    fn remark(&self) -> Option<String> {
+        self.remark.clone()
+    }
+
+    fn label(&self) -> String {
+        format!("Microsoft {}", self.mailbox)
+    }
+
+    fn folders(&mut self) -> Result<Vec<String>, String> {
+        let body = self.get("Posteingang", &format!("{}/mailFolders/inbox?$select=id", self.root))?;
+        let inbox: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let inbox = inbox["id"].as_str().ok_or("Posteingang nicht lesbar")?.to_string();
+        let mut top = self.all("Liste der Ordner", format!("{}/mailFolders?{FOLDER_FIELDS}", self.root))?;
+        // The inbox first, the others as the server has them.
+        top.sort_by_key(|folder| folder["id"].as_str() != Some(inbox.as_str()));
+        let mut paths = Vec::new();
+        self.walk(top, "", &inbox, &mut paths)?;
+        Ok(paths)
+    }
+
+    fn work_in(&mut self, folder: &str) {
+        self.folder = folder.into();
+    }
+
+    fn fetch(&mut self, known: &HashSet<String>) -> Result<Vec<Fetched>, String> {
+        let user = self.root.clone();
+        let folder = match self.folder.as_str() {
+            "Inbox" => "inbox".to_string(),
+            path => encode(
+                self.ids
+                    .get(path)
+                    .ok_or_else(|| format!("Ordner {path} nicht gefunden"))?,
+            ),
+        };
+        let url =
+            format!("{user}/mailFolders/{folder}/messages?$top={NEWEST}&$orderby=receivedDateTime%20desc&$select=id");
+        let list = self.get("Liste der Mails", &url)?;
+        let unreadable = "Liste der Mails nicht lesbar";
+        let list: Value = serde_json::from_slice(&list).map_err(|_| unreadable.to_string())?;
+        let ids: Vec<String> = list["value"]
+            .as_array()
+            .ok_or(unreadable)?
+            .iter()
+            .filter_map(|m| m["id"].as_str().map(str::to_string))
+            .collect();
+        ids.into_iter()
+            .map(|id| {
+                let mime = if known.contains(&id) {
+                    None
+                } else {
+                    let url = format!("{user}/messages/{}/$value", encode(&id));
+                    Some(self.get("Inhalt einer Mail", &url)?)
+                };
+                Ok(Fetched { id, mime })
+            })
+            .collect()
+    }
+}

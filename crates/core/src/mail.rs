@@ -53,7 +53,7 @@ pub enum MailError {
     NotFound(String),
     #[error("folder {0} not found")]
     NoSuchFolder(String),
-    #[error("this backend is read-only")]
+    #[error("Das Postfach wird nur gelesen")]
     ReadOnly,
     #[error("{0}")]
     Io(String),

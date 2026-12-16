@@ -1,0 +1,30 @@
+[package]
+name = "mailstash-connect"
+description = "Connections to mail servers, one module per kind"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+getrandom.workspace = true
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+ureq.workspace = true
+
+[features]
+# Creating and deleting a mail, for the tests against a real mailbox. Never in the program.
+test-mail = []
+
+[[test]]
+name = "real_mailbox"
+required-features = ["test-mail"]
+
+[dev-dependencies]
+tempfile.workspace = true

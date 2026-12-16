@@ -4,6 +4,7 @@
 #![allow(clippy::wildcard_imports)]
 
 mod actions;
+mod connection;
 mod inventory;
 mod jobs_rules_log;
 mod mailbox;

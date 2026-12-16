@@ -30,7 +30,7 @@ impl MailstashApp {
     }
 
     pub(crate) fn handle_shortcuts(&mut self, ui: &egui::Ui) {
-        if ui.ctx().egui_wants_keyboard_input() {
+        if ui.ctx().egui_wants_keyboard_input() || modal_open(ui.ctx()) {
             return;
         }
         let pressed = |key| ui.input(|i| i.key_pressed(key));

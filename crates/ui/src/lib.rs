@@ -17,26 +17,36 @@ use mailstash_update::{Config, Status, Updater, UreqHttp};
 use std::collections::BTreeMap;
 
 mod actions_tab;
+mod connection;
 mod folders;
+mod help_page;
 mod inventory_tab;
 mod inventory_versions;
 mod jobs_tab;
+mod live;
 mod log_tab;
 mod mail_list;
 mod mailbox;
 pub mod mascot;
 mod mcp;
 mod mcp_server;
+mod moved;
 mod preview;
 mod shell;
 mod style;
+mod switcher;
 mod text;
 mod widgets;
 use actions_tab::*;
+use connection::ConnectionDialog;
 use folders::*;
+use help_page::help_page;
+use live::Live;
 use mailbox::*;
 pub use mcp_server::{MCP_PORT, McpServer};
+use moved::Moved;
 use style::*;
+use switcher::Switcher;
 use text::*;
 use widgets::*;
 
@@ -55,6 +65,8 @@ const LAYOUT_FILE: &str = "ansicht.json";
 const INVENTORY_FILE: &str = "inventar.json";
 /// The person's actions (names, colours, what they do).
 const ACTIONS_FILE: &str = "aktionen.json";
+/// How the mailbox is reached: no password, no token.
+const CONNECTION_FILE: &str = "verbindung.json";
 /// Where drafts of forwarded mails are put.
 const OUTBOX: &str = "ausgang";
 
@@ -117,6 +129,11 @@ pub enum Tab {
     Log,
 }
 
+/// A window is open that everything else has to wait for.
+fn modal_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
+}
+
 /// The application: settings, the mail session and the code that draws them.
 pub struct MailstashApp {
     pub state: State,
@@ -127,7 +144,7 @@ pub struct MailstashApp {
     pub selected: usize,
     pub tab: Tab,
     pub message: String,
-    /// Where the demo mailbox of a debug build lives.
+    /// Where the demo mailbox lives.
     pub demo_dir: std::path::PathBuf,
     /// Whether tags, inventory and log are written to files; off without a window, as in tests.
     keep_files: bool,
@@ -161,6 +178,8 @@ pub struct MailstashApp {
     layout_path: Option<std::path::PathBuf>,
     /// The question before jobs are run on a production mailbox is open.
     confirm_run: bool,
+    /// Mails that are no longer where their job expects them.
+    moved: Moved,
     /// Id and subject of the mails named by the warning before a run; `None` while it is not shown.
     unfiled_warning: Option<Vec<(String, String)>>,
     /// The row the mail list scrolls to in the next frame.
@@ -187,6 +206,20 @@ pub struct MailstashApp {
     action_dialog: Option<ActionDialog>,
     /// The action whose removal is being asked about.
     delete_question: Option<String>,
+    /// The window for the connection to the mailbox; `None` while it is closed.
+    connection: Option<ConnectionDialog>,
+    /// The mailboxes that are signed in, for changing between them.
+    switcher: Switcher,
+    /// The mailbox of last time is still to be opened.
+    reopen: bool,
+    /// Where sign-ins are kept: the store of the system, in tests only the memory.
+    vault: Arc<dyn mailstash_connect::Vault>,
+    /// Started on invented mails; the menu then offers to load them again.
+    simulating: bool,
+    /// The server mailbox while it is open.
+    live: Option<Live>,
+    /// Where the connection is saved (none in tests).
+    connection_path: Option<std::path::PathBuf>,
     /// The inventory rows as they were before the correction that is being typed; logged when done.
     edit_before: Option<Vec<InventoryItem>>,
     textures: HashMap<String, Option<egui::TextureHandle>>,
@@ -221,6 +254,7 @@ impl Default for MailstashApp {
             column_split: 0.5,
             keep_files: false,
             confirm_run: false,
+            moved: Moved::default(),
             unfiled_warning: None,
             flash: None,
             flash_seconds: None,
@@ -234,6 +268,13 @@ impl Default for MailstashApp {
             test_addresses: false,
             action_dialog: None,
             delete_question: None,
+            connection: None,
+            switcher: Switcher::default(),
+            reopen: false,
+            vault: Arc::new(mailstash_connect::MemoryVault::default()),
+            connection_path: None,
+            live: None,
+            simulating: false,
             edit_before: None,
             layout_path: None,
             textures: HashMap::new(),
@@ -281,14 +322,32 @@ impl MailstashApp {
         }
         app.load_folders(std::path::Path::new(FOLDERS_FILE), cfg!(debug_assertions));
         app.layout_path = Some(LAYOUT_FILE.into());
+        app.connection_path = Some(CONNECTION_FILE.into());
+        app.vault = Arc::new(mailstash_connect::SystemVault);
+        app.reopen = true;
         app.use_pdf_folder(inventory_versions::PDF_DIR);
         app.load_layout();
         // A debug build works on the demo mailbox.
-        if cfg!(debug_assertions) {
+        // Once a mailbox is set up, the test mails stay away: the program starts empty instead.
+        let set_up = std::path::Path::new(CONNECTION_FILE).exists();
+        if cfg!(debug_assertions) && !set_up {
             app.load_demo();
+        }
+        if set_up {
+            app.session = Session::new(Box::new(MockBackend::new(&["Inbox"], Vec::new())));
+            app.message = "Postfach öffnen: Einstellungen › Postfach-Verbindung".into();
         }
         app.reload();
         app
+    }
+
+    /// Works on invented mails, whatever mailbox is set up: the start option `--simulate_mails`.
+    pub fn simulate_mails(&mut self) {
+        self.simulating = true;
+        self.reopen = false;
+        self.use_test_address();
+        self.load_folders(std::path::Path::new(FOLDERS_FILE), true);
+        self.load_demo();
     }
 
     /// Re-reads the current folder from the mailbox.
@@ -307,55 +366,78 @@ impl MailstashApp {
             .map_err(|e| e.to_string());
         match backend {
             Ok(backend) => {
-                self.session = Session::new(backend)
-                    .with_log_file(LOG_FILE)
-                    .with_text_log(TEXT_LOG_FILE, log_line)
-                    .with_tags_file(TAGS_FILE)
-                    .with_inventory_file(INVENTORY_FILE)
-                    .with_actions_file(ACTIONS_FILE)
-                    .with_outbox(OUTBOX);
-                self.session.rename_tags(&RENAMED_TAGS);
-                self.add_listed_folders();
-                self.fill_test_addresses();
-                // Start in the first folder that has mail in it.
-                let folders = self.session.folders().unwrap_or_default();
-                self.folder = folders
-                    .iter()
-                    .find(|f| self.session.list(f).is_ok_and(|m| !m.is_empty()))
-                    .or(folders.first())
-                    .cloned()
-                    .unwrap_or_else(|| "Inbox".into());
-                self.selected = 0;
-                self.action_dialog = None;
-                self.delete_question = None;
-                self.edit_before = None;
-                self.session.event(format!("Geöffnet: {}", path.display()), None);
+                self.live = None;
+                self.read_folders_file();
+                self.start_session(backend, "", &path.display().to_string());
                 self.message = "Demo-Postfach geladen".into();
-                let problems: Vec<String> = [
-                    &self.session.tags_file_error,
-                    &self.session.inventory_file_error,
-                    &self.session.actions_file_error,
-                ]
-                .into_iter()
-                .flatten()
-                .cloned()
-                .collect();
-                for problem in problems {
-                    self.session.report(Level::Error, problem.clone(), None);
-                    self.message = if self.message.is_empty() {
-                        format!("Achtung: {problem}")
-                    } else {
-                        format!("{} – Achtung: {problem}", self.message)
-                    };
-                }
-                self.reload();
+                self.report_file_problems();
             }
             Err(err) => self.fail(Level::Error, format!("Nicht lesbar: {err}")),
         }
     }
 
+    /// Shows another source. Tags, inventory, log and drafts are kept in `dir` ("" is the working
+    /// directory); the actions are the same for every source.
+    fn start_session(&mut self, backend: Box<dyn MailBackend>, dir: &str, name: &str) {
+        let dir = std::path::Path::new(dir);
+        self.session = if self.keep_files {
+            if !dir.as_os_str().is_empty()
+                && let Err(err) = std::fs::create_dir_all(dir)
+            {
+                self.fail(Level::Error, format!("Ordner {} nicht angelegt: {err}", dir.display()));
+            }
+            Session::new(backend)
+                .with_log_file(dir.join(LOG_FILE))
+                .with_text_log(dir.join(TEXT_LOG_FILE), log_line)
+                .with_tags_file(dir.join(TAGS_FILE))
+                .with_inventory_file(dir.join(INVENTORY_FILE))
+                .with_actions_file(ACTIONS_FILE)
+                .with_outbox(dir.join(OUTBOX))
+        } else {
+            let mut session = Session::new(backend);
+            session.actions.clone_from(&self.session.actions);
+            session
+        };
+        self.session.rename_tags(&RENAMED_TAGS);
+        self.add_listed_folders();
+        self.fill_test_addresses();
+        // Start in the first folder that has mail in it.
+        let folders = self.session.folders().unwrap_or_default();
+        self.folder = folders
+            .iter()
+            .find(|f| self.session.list(f).is_ok_and(|m| !m.is_empty()))
+            .or(folders.first())
+            .cloned()
+            .unwrap_or_else(|| "Inbox".into());
+        self.selected = 0;
+        self.analysis_cache = None;
+        self.action_dialog = None;
+        self.delete_question = None;
+        self.edit_before = None;
+        self.session.event(format!("Geöffnet: {name}"), None);
+        self.message = format!("Geöffnet: {name}");
+        self.reload();
+    }
+
+    /// Says which of the files of the source could not be read.
+    fn report_file_problems(&mut self) {
+        let problems: Vec<String> = [
+            &self.session.tags_file_error,
+            &self.session.inventory_file_error,
+            &self.session.actions_file_error,
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+        for problem in problems {
+            self.session.report(Level::Error, problem.clone(), None);
+            self.message = format!("{} – Achtung: {problem}", self.message);
+        }
+    }
+
     /// The demo mailbox, a folder of `.eml` files to which own mails can be added; actions
-    /// stay. Only debug builds offer it.
+    /// stay. Offered by debug builds and with `--simulate_mails`.
     fn load_demo(&mut self) {
         if let Err(err) = create_demo_folder(&self.demo_dir) {
             self.fail(Level::Error, format!("Demo-Ordner nicht angelegt: {err}"));
@@ -367,6 +449,7 @@ impl MailstashApp {
             self.open_folder(&dir);
             return;
         }
+        self.live = None;
         let actions = self.session.actions.clone();
         let backend = EmlFolderBackend::new(&self.demo_dir);
         self.session = Session::new(Box::new(backend));
@@ -406,6 +489,11 @@ impl MailstashApp {
 
     /// Fetches new mail into the open folder; the selected mail stays selected.
     pub fn receive(&mut self) {
+        // A server is asked in the background.
+        if self.live.is_some() {
+            self.fetch_live(None);
+            return;
+        }
         let before: std::collections::HashSet<String> = self.mails.iter().map(|m| m.id.clone()).collect();
         let selected = self.mails.get(self.selected).map(|m| m.id.clone());
         if let Err(err) = self.session.refresh() {
@@ -430,7 +518,7 @@ impl MailstashApp {
 
     /// Strg+Z and Strg+Y. While text is being typed they belong to the text field.
     fn handle_undo_keys(&mut self, ui: &egui::Ui) {
-        if ui.ctx().egui_wants_keyboard_input() {
+        if ui.ctx().egui_wants_keyboard_input() || modal_open(ui.ctx()) {
             return;
         }
         for (key, redo) in [(egui::Key::Z, false), (egui::Key::Y, true)] {

@@ -1,0 +1,341 @@
+//! The button of the mailbox manager in the ribbon, and the quick change between mailboxes.
+//!
+//! A mailbox that was opened stays signed in while the program runs, so going back to it does not
+//! need the browser again. Nothing of that is written anywhere.
+
+use std::collections::HashMap;
+use std::sync::{PoisonError, mpsc};
+
+use mailstash_connect::{Account, Settings};
+use serde_json::{Value, json};
+
+use crate::live::{Fetch, SharedConnection, fetch};
+use crate::*;
+
+/// The button keeps this width, whatever name stands under it.
+const BUTTON_WIDTH: f32 = 112.0;
+
+/// Which mailbox is meant: what finds its connection, and what it is called.
+#[derive(Clone, Default)]
+pub(crate) struct Chosen {
+    id: String,
+    key: String,
+    name: String,
+}
+
+impl From<&Account> for Chosen {
+    fn from(account: &Account) -> Self {
+        Self {
+            id: account.id.clone(),
+            key: key(account),
+            name: account.title().into(),
+        }
+    }
+}
+
+/// Open jobs belong to the mailbox they were made in and are not kept when another one is opened.
+pub(crate) const JOBS_FIRST: &str = "Erst die offenen Jobs ausführen oder rückgängig machen";
+
+#[derive(Default)]
+pub(crate) struct Switcher {
+    /// The connections that are signed in, by [`key`].
+    opened: HashMap<String, SharedConnection>,
+    /// The mailbox that is shown.
+    current: Option<Chosen>,
+    /// Asked for over MCP, done with the next frame.
+    wanted: Option<usize>,
+    sync_wanted: bool,
+    /// A change that is fetching.
+    running: Option<(Chosen, mpsc::Receiver<Fetch>)>,
+}
+
+impl Switcher {
+    /// A mailbox was just opened.
+    pub(crate) fn opened(&mut self, chosen: Chosen, connection: SharedConnection) {
+        self.opened.insert(chosen.key.clone(), connection);
+        self.current = Some(chosen);
+        self.running = None;
+    }
+}
+
+/// What has to be the same for a connection to be used again.
+fn key(account: &Account) -> String {
+    format!("{}|{}|{:?}", account.connector, account.name, account.values)
+}
+
+impl MailstashApp {
+    /// The two buttons: the manager, and beside it the small arrow with the mailboxes.
+    pub(crate) fn show_mailbox_buttons(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 1.0;
+        let hint = "Postfach-Manager öffnen";
+        let manager = ribbon_button_wide(ui, BUTTON_WIDTH, "Postfächer", hint, mailboxes_icon);
+        if manager.clicked() {
+            self.open_connection();
+        }
+        let arrow = drop_button(ui, "Postfach wechseln");
+        let mut chosen = None;
+        // Centred under both buttons, and as wide as the longest name needs.
+        let both = manager.rect.union(arrow.rect);
+        let list = egui::Popup::menu(&arrow).anchor(both).align(egui::RectAlign::BOTTOM);
+        list.show(|ui| {
+            ui.set_min_width(both.width());
+            let settings = self.saved_settings();
+            if settings.accounts.is_empty() {
+                ui.weak("Noch kein Postfach angelegt");
+            }
+            let free = self.session.jobs().is_empty();
+            // The names stand a little in from the left edge.
+            ui.spacing_mut().button_padding.x = 14.0;
+            for (n, account) in settings.accounts.iter().enumerate() {
+                let shown = self.shown_mailbox().is_some_and(|c| c.key == key(account));
+                let entry = egui::Button::selectable(shown, account.title());
+                if ui.add_enabled(free, entry).clicked() {
+                    chosen = Some(n);
+                    ui.close();
+                }
+            }
+            if !free {
+                ui.weak(JOBS_FIRST);
+            }
+        });
+        if let Some(n) = chosen {
+            self.switch_to(ui.ctx(), n);
+        }
+    }
+
+    /// The name of the server mailbox on the screen.
+    pub(crate) fn mailbox_name(&self) -> Option<&str> {
+        self.shown_mailbox().map(|chosen| chosen.name.as_str())
+    }
+
+    /// The server mailbox on the screen; `None` for test data.
+    fn shown_mailbox(&self) -> Option<&Chosen> {
+        self.switcher.current.as_ref().filter(|_| self.live.is_some())
+    }
+
+    /// For MCP: the mailboxes by name, nothing about how they sign in.
+    pub(crate) fn mailboxes(&self) -> Value {
+        let shown = self.shown_mailbox().map(|c| c.id.clone());
+        let list: Vec<Value> = self
+            .saved_settings()
+            .accounts
+            .iter()
+            .map(|a| {
+                json!({
+                    "name": a.title(),
+                    "description": a.description,
+                    "open": shown.as_ref() == Some(&a.id),
+                    "sign_in_kept": !a.forget_sign_in && self.vault.load(&a.id).is_some(),
+                })
+            })
+            .collect();
+        json!({ "mailboxes": list, "message": self.message })
+    }
+
+    /// For MCP: only a mailbox that needs no sign-in by the person, and never over open jobs or
+    /// an open manager.
+    pub(crate) fn want_mailbox(&mut self, name: &str) -> Result<Value, String> {
+        if !self.session.jobs().is_empty() {
+            return Err(JOBS_FIRST.into());
+        }
+        if self.connection.is_some() {
+            return Err("Der Postfach-Manager ist offen".into());
+        }
+        let settings = self.saved_settings();
+        let n = settings.accounts.iter().position(|a| a.title() == name);
+        let n = n.ok_or_else(|| format!("kein Postfach {name}"))?;
+        let account = &settings.accounts[n];
+        let signed_in = self.switcher.opened.contains_key(&key(account));
+        if !signed_in && (account.forget_sign_in || self.vault.load(&account.id).is_none()) {
+            return Err("Keine gespeicherte Anmeldung: der Mensch muss das Postfach einmal öffnen".into());
+        }
+        self.switcher.wanted = Some(n);
+        Ok(json!("wird geöffnet"))
+    }
+
+    pub(crate) fn want_sync(&mut self) -> Value {
+        self.switcher.sync_wanted = true;
+        json!("wird geholt")
+    }
+
+    /// Does what was asked for over MCP; that needs the window.
+    pub(crate) fn do_wanted(&mut self, ctx: &egui::Context) {
+        if let Some(n) = self.switcher.wanted.take() {
+            self.switch_to(ctx, n);
+        }
+        if std::mem::take(&mut self.switcher.sync_wanted) {
+            self.receive_and_wake(ctx);
+        }
+    }
+
+    fn saved_settings(&self) -> Settings {
+        let path = self.connection_path.as_ref();
+        path.map(|p| Settings::load(p)).unwrap_or_default()
+    }
+
+    /// Shows the mailbox at `n` of the list. One that is not signed in yet goes through the
+    /// manager, which shows how the sign-in goes.
+    fn switch_to(&mut self, ctx: &egui::Context, n: usize) {
+        let mut settings = self.saved_settings();
+        let Some(account) = settings.accounts.get(n) else {
+            return;
+        };
+        let chosen = Chosen::from(account);
+        settings.selected = n;
+        self.save_connection(&settings);
+        let Some(connection) = self.switcher.opened.get(&chosen.key).cloned() else {
+            self.open_and_sign_in(ctx);
+            return;
+        };
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(fetch(connection, "Inbox", HashMap::new()));
+            ctx.request_repaint();
+        });
+        self.switcher.running = Some((chosen, receiver));
+        self.message = "Hole Mails …".into();
+    }
+
+    /// Notes which mailbox to open at the next start.
+    pub(crate) fn remember_opened(&mut self, chosen: &Chosen) {
+        let mut settings = self.saved_settings();
+        settings.last_opened = Some(chosen.id.clone());
+        self.save_connection(&settings);
+    }
+
+    /// At the start: the mailbox that was open last, if its sign-in was kept. Without one the
+    /// browser would open unasked.
+    pub(crate) fn reopen_last(&mut self, ctx: &egui::Context) {
+        let mut settings = self.saved_settings();
+        let last = settings
+            .accounts
+            .iter()
+            .position(|a| Some(&a.id) == settings.last_opened.as_ref());
+        let Some(n) = last else {
+            return;
+        };
+        let account = &settings.accounts[n];
+        if account.forget_sign_in || self.vault.load(&account.id).is_none() {
+            return;
+        }
+        settings.selected = n;
+        self.save_connection(&settings);
+        self.open_and_sign_in(ctx);
+    }
+
+    /// Takes over a finished change.
+    pub(crate) fn poll_switch(&mut self, ctx: &egui::Context) {
+        let Some((_, receiver)) = &self.switcher.running else {
+            return;
+        };
+        let Ok(result) = receiver.try_recv() else {
+            // In case the wake-up of the thread is missed.
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            return;
+        };
+        let Some((chosen, _)) = self.switcher.running.take() else {
+            return;
+        };
+        match result.content {
+            // A job may have been made while the mails were fetched.
+            Ok(_) if !self.session.jobs().is_empty() => self.fail(Level::Warning, JOBS_FIRST),
+            Ok(content) => {
+                self.remember_opened(&chosen);
+                self.switcher.opened(chosen, result.connection.clone());
+                self.open_live(result.connection, content);
+            }
+            Err(why) => {
+                // The next try signs in again.
+                self.switcher.opened.remove(&chosen.key);
+                drop(result.connection.lock().unwrap_or_else(PoisonError::into_inner));
+                self.fail(Level::Error, format!("Postfach nicht gewechselt: {why}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
+    use mailstash_connect::{Connection, Fetched};
+
+    use super::*;
+
+    struct Fake;
+
+    impl Connection for Fake {
+        fn label(&self) -> String {
+            "Zweites".into()
+        }
+
+        fn folders(&mut self) -> Result<Vec<String>, String> {
+            Ok(vec!["Inbox".into()])
+        }
+
+        fn move_mail(&mut self, _id: &str, _folder: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn fetch(&mut self, _known: &HashSet<String>) -> Result<Vec<Fetched>, String> {
+            Ok(vec![Fetched {
+                id: "a".into(),
+                mime: Some(b"Subject: hallo\r\n\r\ntext".to_vec()),
+            }])
+        }
+    }
+
+    #[test]
+    fn a_signed_in_mailbox_is_shown_without_the_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("verbindung.json");
+        let account = Account {
+            name: "Zweites".into(),
+            id: "1".into(),
+            connector: "microsoft".into(),
+            ..Account::default()
+        };
+        let settings = Settings {
+            accounts: vec![account.clone()],
+            selected: 0,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let mut app = MailstashApp {
+            connection_path: Some(path),
+            ..MailstashApp::default()
+        };
+        app.switcher
+            .opened(Chosen::from(&account), Arc::new(Mutex::new(Box::new(Fake))));
+        let ctx = egui::Context::default();
+        app.switch_to(&ctx, 0);
+        for _ in 0..200 {
+            app.poll_switch(&ctx);
+            if app.live.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(app.connection.is_none());
+        assert_eq!(app.mails[0].subject, "hallo");
+        assert_eq!(app.shown_mailbox().map(|c| c.name.as_str()), Some("Zweites"));
+        let last = app.saved_settings().last_opened;
+        assert_eq!(last.as_deref(), Some("1"));
+
+        // Over MCP: listed by name, opened without a browser only.
+        assert_eq!(app.mailboxes()["mailboxes"][0]["name"], "Zweites");
+        assert!(app.want_mailbox("Zweites").is_ok());
+        assert!(app.want_mailbox("Anderes").is_err());
+        app.switcher.wanted = None;
+
+        // The next start opens it again, but only with a kept sign-in.
+        app.live = None;
+        app.reopen_last(&ctx);
+        assert!(app.connection.is_none());
+        app.vault.store("1", "kept").unwrap();
+        app.reopen_last(&ctx);
+        assert!(app.connection.is_some());
+    }
+}

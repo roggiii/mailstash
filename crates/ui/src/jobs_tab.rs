@@ -27,6 +27,9 @@ impl MailstashApp {
     }
 
     pub(crate) fn run_jobs(&mut self) {
+        if !self.mails_are_in_place() {
+            return;
+        }
         let selected = self.mails.get(self.selected).map(|m| m.id.clone());
         match self.session.run_jobs() {
             Ok(run) => {

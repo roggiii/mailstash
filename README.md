@@ -54,10 +54,11 @@ What a change sets off:
 | Path | Contents |
 |---|---|
 | `crates/core` | Mail sources, invoice reading, jobs, undo, `Command` and `State`; knows nothing about the UI. Unit tests live in the module. |
+| `crates/connect` | Connections to mail servers, one module per kind behind the `Connector` trait. So far Microsoft 365 (Graph), it tests the rights and reads the newest mails of an inbox; the only change on the server is moving a mail when the jobs are run. |
 | `crates/ui` | The egui interface. `MailstashApp::show` draws into a `Ui`, so tests run without a window. |
 | `crates/ui/tests/it` | Integration tests with `egui_kittest` (one test binary per crate). |
 | `crates/update` | The self-updater (see below). |
-| `apps/mailstash` | The executable app (`main.rs`). |
+| `apps/mailstash` | The executable app (`main.rs`). `--simulate_mails` starts it on invented mails instead of the mailbox. |
 | `xtask` | `cargo xtask ci` = `fmt --check`, `clippy -D warnings`, `test`; also `keygen` and `update-payload`. |
 | `Packager.toml` | Installer definition for `cargo packager`. |
 | `.github/workflows` | `ci.yml` (Linux, Windows, macOS) and `release.yml` (installers as a draft release). |
@@ -75,6 +76,8 @@ On Windows you need the Visual Studio Build Tools with the C++ workload.
 cargo run -p mailstash        # start the app
 cargo test --workspace        # tests
 cargo xtask ci                # all checks, same as CI
+scripts\check.cmd             # Windows: format, lint, test; short output
+scripts\start.cmd             # Windows: build and start in target\testlauf (-Simulate, -NoBuild)
 ```
 
 ## Building installers

@@ -14,14 +14,30 @@ impl MailstashApp {
         self.show_header(ui);
         self.show_unfiled_warning(ui.ctx());
         self.show_run_question(ui.ctx());
+        self.show_moved_question(ui.ctx());
         self.show_action_dialog(ui.ctx());
         self.show_delete_question(ui.ctx());
-        if ui.input(|i| i.key_pressed(egui::Key::F9)) {
-            self.receive();
+        if std::mem::take(&mut self.reopen) {
+            self.reopen_last(ui.ctx());
+        }
+        self.show_connection(ui.ctx());
+        self.poll_live(ui.ctx());
+        self.poll_switch(ui.ctx());
+        self.do_wanted(ui.ctx());
+        if ui.input(|i| i.key_pressed(egui::Key::F9)) && !modal_open(ui.ctx()) {
+            self.receive_and_wake(ui.ctx());
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.tab, Tab::Mailbox, "Postfach");
+            // The first tab says which server mailbox is open; a very long name is cut off.
+            let mailbox = match self.mailbox_name() {
+                Some(name) if name.chars().count() > 30 => {
+                    format!("Postfach: {}…", name.chars().take(29).collect::<String>())
+                }
+                Some(name) => format!("Postfach: {name}"),
+                None => "Postfach".to_string(),
+            };
+            ui.selectable_value(&mut self.tab, Tab::Mailbox, mailbox);
             ui.selectable_value(&mut self.tab, Tab::Inventory, "Inventar");
             let jobs = self.session.jobs().len();
             let label = if jobs == 0 {
@@ -147,7 +163,7 @@ impl MailstashApp {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Datei", |ui| {
                 ui.set_width(MENU_WIDTH);
-                if cfg!(debug_assertions) && ui.button("Demo-Postfach laden").clicked() {
+                if (cfg!(debug_assertions) || self.simulating) && ui.button("Demo-Postfach laden").clicked() {
                     self.load_demo();
                     ui.close();
                 }
@@ -188,6 +204,11 @@ impl MailstashApp {
                 });
                 ui.separator();
                 self.show_mcp_setting(ui, commands);
+                ui.separator();
+                if ui.button("Postfach-Verbindung…").clicked() {
+                    self.open_connection();
+                    ui.close();
+                }
                 ui.separator();
                 ui.scope(|ui| {
                     ui.set_min_height(UPDATES_HEIGHT);
@@ -242,17 +263,20 @@ impl MailstashApp {
     /// The ribbon with the large buttons.
     pub(crate) fn show_header(&mut self, ui: &mut egui::Ui) {
         ui.separator();
-        ui.horizontal(|ui| {
+        // In a narrow window the ribbon goes on in a second line instead of widening everything.
+        ui.horizontal_wrapped(|ui| {
+            let spacing = ui.spacing().item_spacing.x;
+            self.show_mailbox_buttons(ui);
+            ui.spacing_mut().item_spacing.x = spacing;
+            ui.separator();
             if ribbon_button(ui, "Synchronisieren", "Neue Mails holen (F9)", sync_icon).clicked() {
-                self.receive();
+                self.receive_and_wake(ui.ctx());
             }
             let (moves, forwards) = self.session.runnable_jobs();
             let hint = format!("{moves} verschieben, {forwards} weiterleiten (Entwurf) – danach kein Rückgängig");
-            let clicked = ui
-                .add_enabled_ui(moves + forwards > 0, |ui| {
-                    ribbon_button(ui, "Jobs ausführen", &hint, run_icon).clicked()
-                })
-                .inner;
+            // `add_enabled`, unlike a greyed scope, leaves the line free to break.
+            let run = |ui: &mut egui::Ui| ribbon_button(ui, "Jobs ausführen", &hint, run_icon);
+            let clicked = ui.add_enabled(moves + forwards > 0, run).clicked();
             if clicked {
                 self.start_jobs();
             }
@@ -267,9 +291,8 @@ impl MailstashApp {
                     .as_ref()
                     .map_or_else(|| keys.to_string(), |s| format!("{s} ({keys})"));
                 let icon = if redo { redo_icon } else { undo_icon };
-                let clicked = ui
-                    .add_enabled_ui(step.is_some(), |ui| ribbon_button(ui, label, &hint, icon).clicked())
-                    .inner;
+                let button = |ui: &mut egui::Ui| ribbon_button(ui, label, &hint, icon);
+                let clicked = ui.add_enabled(step.is_some(), button).clicked();
                 if clicked {
                     self.step_history(redo);
                 }
