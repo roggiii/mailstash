@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+mod mcp_bridge;
+
 /// The same PNG the installers use (`Packager.toml`), so the window matches the installed app.
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 
@@ -26,6 +28,12 @@ fn main() -> eframe::Result {
         eprintln!("mailstash: the data folder cannot be used: {err}");
     }
 
+    // `--mcp`: no window, a stdio door to the MCP server for clients that start servers as programs.
+    if std::env::args().any(|arg| arg == "--mcp") {
+        mcp_bridge::run();
+        return Ok(());
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Mailstash")
         .with_inner_size([1400.0, 860.0])
@@ -40,6 +48,8 @@ fn main() -> eframe::Result {
     }
     // Invented mails instead of the mailbox, also in an installed program.
     let simulate = std::env::args().any(|arg| arg == "--simulate_mails");
+    // Started by `--mcp`: the MCP server is on, whatever the setting said.
+    let mcp_on = std::env::args().any(|arg| arg == "--mcp-on");
 
     let options = eframe::NativeOptions {
         viewport,
@@ -50,6 +60,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let mut app = mailstash_ui::MailstashApp::new(cc);
+            if mcp_on {
+                app.state.mcp = true;
+            }
             if simulate {
                 app.simulate_mails();
             }

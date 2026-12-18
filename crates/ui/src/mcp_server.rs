@@ -15,7 +15,7 @@ use crate::*;
 /// The port the program listens on while the server is on.
 pub const MCP_PORT: u16 = 47811;
 /// The file with the key a client has to show.
-pub(crate) const MCP_KEY_FILE: &str = "mcp-token.txt";
+pub const MCP_KEY_FILE: &str = "mcp-token.txt";
 /// The largest request read.
 const MAX_BODY: usize = 1 << 20;
 /// How long a request waits for the window to answer.

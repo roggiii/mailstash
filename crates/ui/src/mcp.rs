@@ -233,20 +233,38 @@ fn summary(app: &MailstashApp, mail: &Mail) -> Value {
     })
 }
 
+/// The result of the messages that do not need the running program: `initialize`, `ping` and
+/// `tools/list`. The stdio door answers them itself, so that Mailstash is only started when a
+/// tool is used.
+fn static_result(method: &str, params: &Value) -> Option<Value> {
+    Some(match method {
+        "initialize" => json!({
+            "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
+            "capabilities": { "tools": {} },
+            "serverInfo": { "name": "mailstash", "version": mailstash_core::version() },
+            "instructions": INSTRUCTIONS,
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": tools() }),
+        _ => return None,
+    })
+}
+
+/// The answer to `message` when it needs no running program (see [`static_result`]).
+pub fn mcp_without_program(message: &Value) -> Option<Value> {
+    let id = message.get("id")?.clone();
+    let result = static_result(message["method"].as_str()?, &message["params"])?;
+    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
 impl MailstashApp {
     /// Answers one JSON-RPC message of an MCP client; `None` for a notification.
     pub fn mcp(&mut self, message: &Value) -> Option<Value> {
         let id = message.get("id")?.clone();
         let params = &message["params"];
-        let result = match message["method"].as_str().unwrap_or_default() {
-            "initialize" => json!({
-                "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "mailstash", "version": mailstash_core::version() },
-                "instructions": INSTRUCTIONS,
-            }),
-            "ping" => json!({}),
-            "tools/list" => json!({ "tools": tools() }),
+        let method = message["method"].as_str().unwrap_or_default();
+        let result = match method {
+            "initialize" | "ping" | "tools/list" => static_result(method, params).unwrap_or_default(),
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
                 let arguments = &params["arguments"];

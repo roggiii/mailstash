@@ -272,6 +272,13 @@ impl MailstashApp {
             {
                 ui.ctx().copy_text(server.connect_command());
             }
+            if ui
+                .button("Mit Claude-App verbinden")
+                .on_hover_text("Trägt Mailstash in die Claude-App ein; Claude startet Mailstash dann selbst")
+                .clicked()
+            {
+                self.connect_claude_app();
+            }
         });
     }
 

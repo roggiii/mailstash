@@ -17,6 +17,7 @@ use mailstash_update::{Config, Status, Updater, UreqHttp};
 use std::collections::BTreeMap;
 
 mod actions_tab;
+mod claude_app;
 mod connection;
 #[cfg(debug_assertions)]
 mod debug_menu;
@@ -50,7 +51,8 @@ use help_page::help_page;
 use inventory_tab::{ItemForm, ListState};
 use live::Live;
 use mailbox::*;
-pub use mcp_server::{MCP_PORT, McpServer};
+pub use mcp::mcp_without_program;
+pub use mcp_server::{MCP_KEY_FILE, MCP_PORT, McpServer};
 use moved::Moved;
 use style::*;
 use switcher::Switcher;

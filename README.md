@@ -30,6 +30,16 @@ folder it goes to, and read the positions of its invoice onto an inventory list.
 
 The command holds the access key: keep it out of the repository and out of chats.
 
+### Claude app (starts Mailstash by itself)
+
+Einstellungen → "Mit Claude-App verbinden" adds Mailstash to the Claude app's
+`claude_desktop_config.json` (the old file is kept as `.bak`). Quit the Claude app completely and
+start it again. From then on Claude starts Mailstash when it uses a tool: the entry runs
+`mailstash --mcp`, a window-less stdio door that answers `initialize` and `tools/list` itself,
+starts the program with the MCP server on (`--mcp-on`) when nothing listens, and passes every
+message on to the local server with its key. If Mailstash is already open with the MCP switch off,
+the door says so instead of opening a second copy.
+
 | Purpose | Tools |
 |---|---|
 | Read | `list_folders`, `list_mails`, `read_mail`, `read_pdf_page`, `list_actions`, `list_jobs`, `list_inventory`, `get_log` |

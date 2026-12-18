@@ -2506,6 +2506,7 @@ dependencies = [
  "mailstash-core",
  "mailstash-ui",
  "mailstash-update",
+ "serde_json",
  "winresource",
 ]
 
