@@ -13,21 +13,27 @@ fn adding_to_the_inventory_fills_the_list_with_net_prices() {
 }
 
 #[test]
-fn the_pdf_is_always_shown_but_only_a_tagged_mail_is_read_onto_the_inventory_list() {
+fn the_pdf_and_the_positions_are_always_shown_but_only_a_tagged_mail_goes_onto_the_inventory_list() {
     let mut h = harness_for(pdf_mail_app());
     h.run();
     // The PDF itself, drawn as an image, is in the middle column for every mail.
     h.get_by_label("PDF-Seite");
     h.get_by_label_contains("Seite 1 von 1");
-    // Without the tag nothing is read from the mail, and nothing is on the list.
-    h.get_by_label_contains("nicht zum Inventarisieren markiert");
-    assert!(h.query_by_label_contains("Rechnungsnummer:").is_none());
-    assert!(h.query_by_label_contains("Netto:").is_none());
+    // The positions are shown as a preview, and nothing is on the list.
+    h.get_by_label("Positionen fürs Inventar");
+    h.get_by_label_contains("Noch nicht im Inventar");
+    h.get_by_label("2 Position(en)");
     assert!(h.state().session.inventory.items.is_empty());
     assert!(h.state().session.log.is_empty(), "looking at a mail writes nothing");
-    // With the tag it is read, and the rows are on the list.
+    // A preview cannot be struck through: a click on a card does nothing.
+    assert!(
+        h.query_by_label_contains("Position streichen").is_none(),
+        "a preview card is not clickable"
+    );
+    // With the tag the rows are on the list.
     h.state_mut().toggle_tag(0, "Inventarisieren");
     h.run();
+    assert!(h.query_by_label_contains("Noch nicht im Inventar").is_none());
     // Only the positions are shown, with the dealer once above them and not in each card.
     assert!(h.query_by_label_contains("Rechnungsnummer:").is_none());
     assert!(h.query_by_label_contains("Netto: ").is_none());
@@ -48,11 +54,11 @@ fn the_pdf_is_always_shown_but_only_a_tagged_mail_is_read_onto_the_inventory_lis
         h.query_by_label_contains("[TRIFFT]").is_none(),
         "nothing but the fields is listed here"
     );
-    // Taking the tag off clears the list again and the right column goes back to the hint.
+    // Taking the tag off clears the list again; the preview is back.
     h.state_mut().toggle_tag(0, "Inventarisieren");
     h.run();
     assert!(h.state().session.inventory.items.is_empty());
-    h.get_by_label_contains("nicht zum Inventarisieren markiert");
+    h.get_by_label_contains("Noch nicht im Inventar");
 }
 
 #[test]
@@ -522,4 +528,104 @@ fn running_the_jobs_keeps_the_inventory_as_a_new_pdf_each_time() {
         }
     }
     assert!(!h.state().message.contains("nicht geöffnet"), "{}", h.state().message);
+}
+
+/// The text fields of the open form, from the top down: description, article, quantity, price.
+fn form_fields<'a>(h: &'a Harness<'_, MailstashApp>) -> Vec<egui_kittest::Node<'a>> {
+    let mut fields: Vec<_> = h.get_all_by_role(egui::accesskit::Role::TextInput).collect();
+    fields.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    let skip = fields.len().saturating_sub(4);
+    fields.split_off(skip)
+}
+
+#[test]
+fn a_position_can_be_added_by_hand_beside_the_mail() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness();
+    h.key_press(egui::Key::I);
+    h.run();
+    assert_eq!(h.state().session.inventory.items.len(), 2);
+    h.get_by_label("+ Position hinzufügen").click();
+    h.run();
+    // Nothing is complete yet: the button waits.
+    assert!(h.get_by_label("Hinzufügen").accesskit_node().is_disabled());
+    form_fields(&h)[0].click();
+    h.run();
+    form_fields(&h)[0].type_text("Versandkosten");
+    h.run();
+    form_fields(&h)[3].click();
+    h.run();
+    form_fields(&h)[3].type_text("12,50");
+    h.run();
+    h.get_by_label("Hinzufügen").click();
+    h.run();
+    let items = &h.state().session.inventory.items;
+    assert_eq!(items.len(), 3);
+    let added = items
+        .iter()
+        .find(|i| i.description == "Versandkosten")
+        .expect("the new position");
+    assert_eq!(
+        (added.quantity, added.net_unit_cents, added.net_total_cents),
+        (1, 1_250, 1_250)
+    );
+    h.get_by_label("3 Position(en)");
+    // The form closes again, and the step can be undone.
+    h.get_by_label("+ Position hinzufügen");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run();
+    assert_eq!(h.state().session.inventory.items.len(), 2);
+}
+
+#[test]
+fn the_positions_are_greyed_out_and_cannot_be_added_to_until_the_mail_is_on_the_list() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness();
+    h.run();
+    assert!(h.state().session.inventory.items.is_empty());
+    // The button is there, but cannot be used.
+    let add = h.get_by_label("+ Position hinzufügen");
+    assert!(add.accesskit_node().is_disabled());
+    add.click();
+    h.run();
+    assert!(h.query_by_label("Hinzufügen").is_none(), "the form does not open");
+    // With the tag the area is live.
+    h.key_press(egui::Key::I);
+    h.run();
+    assert!(!h.get_by_label("+ Position hinzufügen").accesskit_node().is_disabled());
+    // Without it again, it is greyed out again.
+    h.key_press(egui::Key::I);
+    h.run();
+    assert!(h.get_by_label("+ Position hinzufügen").accesskit_node().is_disabled());
+}
+
+#[test]
+fn removing_a_position_of_ones_own_from_the_list_takes_it_out_of_the_mail_view_too() {
+    let mut h = harness();
+    h.key_press(egui::Key::I);
+    h.run();
+    h.get_by_label("+ Position hinzufügen").click();
+    h.run();
+    form_fields(&h)[0].click();
+    h.run();
+    form_fields(&h)[0].type_text("Versandkosten");
+    h.run();
+    form_fields(&h)[3].click();
+    h.run();
+    form_fields(&h)[3].type_text("12,50");
+    h.run();
+    h.get_by_label("Hinzufügen").click();
+    h.run();
+    h.get_by_label("3 Position(en)");
+    // In the list the last row is the one added by hand.
+    h.state_mut().tab = Tab::Inventory;
+    h.run();
+    h.get_all_by_label("Entfernen").last().expect("a remove button").click();
+    h.run();
+    h.state_mut().tab = Tab::Mailbox;
+    h.run();
+    assert_eq!(h.state().session.inventory.items.len(), 2);
+    assert!(h.state().session.inventory.items.iter().all(|i| !i.skipped));
+    h.get_by_label("2 Position(en)");
+    assert!(h.query_by_label_contains("Versandkosten").is_none());
 }

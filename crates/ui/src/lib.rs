@@ -41,6 +41,7 @@ use actions_tab::*;
 use connection::ConnectionDialog;
 use folders::*;
 use help_page::help_page;
+use inventory_tab::{ItemForm, ListState};
 use live::Live;
 use mailbox::*;
 pub use mcp_server::{MCP_PORT, McpServer};
@@ -172,6 +173,10 @@ pub struct MailstashApp {
     quantity_buffers: HashMap<usize, String>,
     /// What was read from the open mail, kept so that a redraw does not read it again.
     analysis_cache: Option<AnalysisCache>,
+    /// The form for a position of one's own beside the open mail.
+    item_form: ItemForm,
+    /// How wide the rows of the mail list were last time: the chips wrap by it.
+    row_width: f32,
     /// How much of the middle column the mail text takes (the rest is the attachment).
     pub split: f32,
     /// How much of the width right of the list the mail preview takes (the rest is the inventory).
@@ -259,6 +264,8 @@ impl Default for MailstashApp {
             price_buffers: HashMap::new(),
             quantity_buffers: HashMap::new(),
             analysis_cache: None,
+            item_form: ItemForm::default(),
+            row_width: MAIL_LIST_WIDTH - 20.0,
             split: 0.5,
             column_split: 0.5,
             keep_files: false,

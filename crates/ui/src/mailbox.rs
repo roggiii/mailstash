@@ -84,10 +84,8 @@ impl MailstashApp {
         let selected = self.mails.get(self.selected).cloned();
         let wants_inventory = selected.as_ref().is_some_and(|m| self.session.wants_inventory(&m.id));
         let inventory_action = self.inventory_action();
-        let analysis = selected
-            .as_ref()
-            .filter(|_| wants_inventory)
-            .map(|m| self.cached_assess(m));
+        // The positions are always shown; before the mail is on the list they are only a preview.
+        let analysis = selected.as_ref().map(|m| self.cached_assess(m));
 
         let height = (ui.available_height() - 8.0).max(160.0);
         // The list keeps a fixed width (all tags in one line), so the tags never wrap; the other two
@@ -111,6 +109,8 @@ impl MailstashApp {
         let column_height = ui.available_height();
         // A position the person clicked in the inventory column: (index among the mail's rows, description, strike?).
         let mut strike: Option<(usize, String, bool)> = None;
+        // A position of the person's own, from the form beside it.
+        let mut add: Option<Action> = None;
         ui.horizontal_top(|ui| {
             let column = |ui: &mut egui::Ui, width: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
                 ui.allocate_ui_with_layout(
@@ -159,23 +159,34 @@ impl MailstashApp {
                 ui.painter()
                     .circle_filled(egui::pos2(grip.center().x, middle + dy), 1.5, line);
             }
-            column(ui, inventory_width, &mut |ui| match &analysis {
-                Some(_) => {
-                    let rows: Vec<InventoryItem> = self
-                        .session
-                        .inventory
-                        .items
-                        .iter()
-                        .filter(|i| i.mail_id == mail.id)
-                        .cloned()
-                        .collect();
-                    if let Some(index) = Self::show_analysis(ui, &mail, &rows, height) {
-                        strike = Some((index, rows[index].description.clone(), !rows[index].skipped));
-                    }
+            column(ui, inventory_width, &mut |ui| {
+                let Some(invoice) = &analysis else {
+                    return;
+                };
+                let rows = self.session.inventory.preview(&mail, invoice);
+                let listed = wants_inventory && self.session.inventory.has_mail(&mail.id);
+                let list = ListState {
+                    listed,
+                    action: inventory_action.as_deref(),
+                };
+                let click = Self::show_analysis(ui, &mail, &rows, list, &mut self.item_form, height);
+                if let Some(index) = click.strike {
+                    strike = Some((index, rows[index].description.clone(), !rows[index].skipped));
                 }
-                None => Self::show_not_marked(ui, inventory_action.as_deref()),
+                add = click.add;
             });
         });
+        if let Some(action) = add
+            && let Some(mail) = self.mails.get(self.selected).cloned()
+        {
+            self.message = match self.session.act(&mail, action) {
+                Ok(entry) => format!("{} - {}", mail.subject, entry.note),
+                Err(err) => {
+                    self.session.report(Level::Error, err.to_string(), None);
+                    err.to_string()
+                }
+            };
+        }
         if let Some((index, description, skipped)) = strike
             && let Some(mail) = self.mails.get(self.selected).cloned()
         {
@@ -253,10 +264,18 @@ impl MailstashApp {
             .iter()
             .filter(|i| i.mail_id == item.mail_id)
             .count();
-        let action = Action::SetItemSkipped {
-            index,
-            description: item.description.clone(),
-            skipped: true,
+        // A position of the person's own is taken off for good; one from the invoice is struck through.
+        let action = if item.manual {
+            Action::RemoveItem {
+                index,
+                description: item.description.clone(),
+            }
+        } else {
+            Action::SetItemSkipped {
+                index,
+                description: item.description.clone(),
+                skipped: true,
+            }
         };
         match self.mails.iter().find(|m| m.id == item.mail_id).cloned() {
             Some(mail) => {
@@ -271,7 +290,11 @@ impl MailstashApp {
             // The mail is not in this folder's list: the flag is set directly.
             None => {
                 let before = self.session.inventory.items.clone();
-                self.session.inventory.items[row].skipped = true;
+                if item.manual {
+                    self.session.inventory.items.remove(row);
+                } else {
+                    self.session.inventory.items[row].skipped = true;
+                }
                 self.session.save_inventory();
                 self.message = format!("Position gestrichen: {}", item.description);
                 let message = self.message.clone();

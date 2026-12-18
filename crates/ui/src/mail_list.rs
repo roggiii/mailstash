@@ -31,10 +31,62 @@ pub(crate) struct RowContext {
 }
 
 pub(crate) struct RowOut {
+    /// The chips as drawn: the action's name and where it is. Only tests look at them.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) chips: Vec<(String, egui::Rect)>,
     pub(crate) click: RowClick,
     pub(crate) hot: bool,
     /// The pointer is in the part of this row that reaches over the next one.
     pub(crate) pointer_in_extension: bool,
+}
+
+/// The slot of a row when the chips fit one line; more lines make it higher.
+const ROW_HEIGHT: f32 = 88.0;
+/// Where the chips start below the top of a row, and the room left of and right of them.
+const CHIP_TOP: f32 = 66.0;
+const ROW_LEFT: f32 = 12.0;
+const ROW_RIGHT: f32 = 8.0;
+
+/// Lays the chips out from `left`, in lines that break at `right`. Returns them and the bottom of
+/// the last one.
+fn place_chips<'a>(
+    painter: &egui::Painter,
+    items: &mut dyn Iterator<Item = &'a ActionDef>,
+    (left, right, chip_top): (f32, f32, f32),
+    color: egui::Color32,
+) -> (Vec<Chip<'a>>, f32) {
+    let (mut x, mut y) = (left, chip_top);
+    let mut bottom = chip_top;
+    let mut placed: Vec<Chip> = Vec::new();
+    for action in items {
+        let galley = painter.layout_no_wrap(action.name.clone(), egui::FontId::proportional(11.5), color);
+        let size = galley.size() + egui::vec2(14.0, 6.0);
+        if x > left && x + size.x > right {
+            x = left;
+            y += size.y + 5.0;
+        }
+        let chip = egui::Rect::from_min_size(egui::pos2(x, y), size);
+        bottom = bottom.max(chip.bottom());
+        placed.push(Chip {
+            action,
+            galley,
+            rect: chip,
+        });
+        x += size.x + 6.0;
+    }
+    (placed, bottom)
+}
+
+/// How high every row is for rows `width` wide: all chips have their place inside it, so none
+/// has to move or reach over the next row.
+pub(crate) fn row_height(ui: &egui::Ui, actions: &[ActionDef], width: f32) -> f32 {
+    let (_, bottom) = place_chips(
+        ui.painter(),
+        &mut actions.iter(),
+        (ROW_LEFT, width - ROW_RIGHT, CHIP_TOP),
+        egui::Color32::BLACK,
+    );
+    ROW_HEIGHT.max(bottom + 6.0)
 }
 
 /// One row of the message list, painted by hand so it can have several lines of different weight.
@@ -70,33 +122,14 @@ pub(crate) fn mail_row<'a>(
     let visible = ui.clip_rect();
     let weak = ui.visuals().weak_text_color();
     let text_color = ui.visuals().text_color();
-    let left = rect.left() + 12.0;
-    let right = rect.right() - 8.0;
-    let chip_top = rect.top() + 66.0;
+    let left = rect.left() + ROW_LEFT;
+    let right = rect.right() - ROW_RIGHT;
+    let chip_top = rect.top() + CHIP_TOP;
 
     // Lay out every chip once: their height tells how far the row has to grow when all are shown.
     let probe = ui.painter().with_clip_rect(rect);
     let place = |items: &mut dyn Iterator<Item = &'a ActionDef>| {
-        let (mut x, mut y) = (left, chip_top);
-        let mut bottom = chip_top;
-        let mut placed: Vec<Chip> = Vec::new();
-        for action in items {
-            let galley = probe.layout_no_wrap(action.name.clone(), egui::FontId::proportional(11.5), text_color);
-            let size = galley.size() + egui::vec2(14.0, 6.0);
-            if x > left && x + size.x > right {
-                x = left;
-                y += size.y + 5.0;
-            }
-            let chip = egui::Rect::from_min_size(egui::pos2(x, y), size);
-            bottom = bottom.max(chip.bottom());
-            placed.push(Chip {
-                action,
-                galley,
-                rect: chip,
-            });
-            x += size.x + 6.0;
-        }
-        (placed, bottom)
+        place_chips(&probe, items, (left, right, chip_top), text_color)
     };
     let (all_chips, all_bottom) = place(&mut actions.iter());
     let extra = (all_bottom + 6.0 - rect.bottom()).max(0.0);
@@ -107,11 +140,22 @@ pub(crate) fn mail_row<'a>(
     let hot = !blocked && (inside(rect) || in_extension);
     let grown = hot && extra > 0.0;
 
-    let (chips, _) = if hot {
-        (all_chips, 0.0)
+    let chips = if hot {
+        all_chips
     } else {
-        // At rest only the set ones show.
-        place(&mut actions.iter().filter(|a| active.contains(&a.name)))
+        // At rest only the set ones show, each where it stands when all are shown: a chip must not
+        // move when the pointer comes. Only when one would stand below the row (a narrow list that
+        // wraps the chips) the set ones are packed together instead.
+        let set = |chip: &Chip| active.contains(&chip.action.name);
+        if all_chips
+            .iter()
+            .filter(|c| set(c))
+            .all(|c| c.rect.bottom() <= rect.bottom())
+        {
+            all_chips.into_iter().filter(|c| set(c)).collect()
+        } else {
+            place(&mut actions.iter().filter(|a| active.contains(&a.name))).0
+        }
     };
 
     // A grown row is drawn on top of everything, so it can cover the next row.
@@ -268,6 +312,7 @@ pub(crate) fn mail_row<'a>(
         },
     };
     RowOut {
+        chips: chips.iter().map(|c| (c.action.name.clone(), c.rect)).collect(),
         click,
         hot,
         pointer_in_extension: in_extension || (hot && inside(extension)),
@@ -337,8 +382,8 @@ impl MailstashApp {
         if self.mails.is_empty() {
             ui.weak("Keine Mails in diesem Ordner.");
         }
-        // Rows keep this height; the one under the pointer grows over the next row (see `mail_row`).
-        let row_height = 88.0;
+        // Rows keep this height; it has room for every chip, so that none moves when the pointer comes.
+        let row_height = row_height(ui, &self.session.actions, self.row_width);
         let count = self.mails.len();
         let mut clicked: Option<(usize, Option<String>)> = None;
         let prev_hot = self.hot_row;
@@ -390,6 +435,11 @@ impl MailstashApp {
                     }
                 }
             });
+            // The next frame lays the chips out for the width the rows really had.
+            if (self.row_width - shown.inner_rect.width()).abs() > 0.5 {
+                self.row_width = shown.inner_rect.width();
+                ui.ctx().request_repaint();
+            }
             let step = row_height + ui.spacing().item_spacing.y;
             let (top, height) = (shown.state.clamped_offset().y, shown.inner_rect.height());
             let first = (top / step).ceil() as usize;
@@ -403,5 +453,90 @@ impl MailstashApp {
                 self.toggle_tag(i, &tag);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use egui_kittest::Harness;
+
+    use super::*;
+
+    /// The chips of one frame: the action's name and where it is.
+    type Frame = Vec<(String, egui::Rect)>;
+
+    /// The chips of the last action at rest and under the pointer, and the row's height, in a window
+    /// `width` wide.
+    fn rest_and_hover(width: f32) -> (Frame, Frame, f32) {
+        let actions = Session::new(Box::new(MockBackend::new(&["Inbox"], Vec::new()))).actions;
+        assert!(actions.len() >= 3, "the starting actions");
+        let set = vec![actions.last().unwrap().name.clone()];
+        let seen: Rc<RefCell<Vec<Frame>>> = Rc::default();
+        let heights: Rc<RefCell<f32>> = Rc::default();
+        let (record, high, frame) = (seen.clone(), heights.clone(), Rc::new(RefCell::new(0u32)));
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(width, 400.0))
+            .build_ui(move |ui| {
+                let mail = Mail {
+                    from: "Shop <a@b.example>".into(),
+                    subject: "Rechnung".into(),
+                    ..Mail::default()
+                };
+                let mut n = frame.borrow_mut();
+                // First at rest, then with the pointer in the row's upper left corner.
+                let top = record.borrow().first().and_then(|c| c.first()).map(|(_, r)| r.top());
+                let row_top = ui.cursor().top();
+                let pointer = top.filter(|_| *n > 0).map(|_| egui::pos2(30.0, row_top + 10.0));
+                *n += 1;
+                let height = row_height(ui, &actions, ui.available_width());
+                *high.borrow_mut() = height;
+                let context = RowContext {
+                    selected: false,
+                    height,
+                    pointer,
+                    was_hot: false,
+                    blocked: false,
+                    flash: false,
+                };
+                let out = mail_row(ui, &mail, &set, &actions, context, None);
+                record.borrow_mut().push(out.chips);
+            });
+        h.step();
+        h.step();
+        h.step();
+        let seen = seen.borrow();
+        let height = *heights.borrow();
+        (seen[0].clone(), seen.last().unwrap().clone(), height)
+    }
+
+    /// A set chip stands where it stands when the pointer comes to the row.
+    #[test]
+    fn a_set_chip_does_not_move_when_the_pointer_comes_to_the_row() {
+        let (at_rest, under_pointer, _) = rest_and_hover(400.0);
+        assert_eq!(at_rest.len(), 1, "only the set one shows at rest");
+        assert!(under_pointer.len() > 1, "all show under the pointer");
+        let moved = under_pointer.iter().find(|(name, _)| *name == at_rest[0].0).unwrap().1;
+        assert_eq!(at_rest[0].1, moved, "the chip stays where it is");
+    }
+
+    /// The same when the window is so narrow that the chips wrap into a second line: the row is
+    /// then higher, and the chip is still where it is.
+    #[test]
+    fn a_chip_in_a_second_line_does_not_move_either_and_the_row_has_room_for_it() {
+        let (wide_rest, _, wide_height) = rest_and_hover(400.0);
+        let (at_rest, under_pointer, height) = rest_and_hover(210.0);
+        assert!(
+            height > wide_height,
+            "the narrow row is higher: {height} against {wide_height}"
+        );
+        assert!(at_rest[0].1.top() > wide_rest[0].1.top(), "it is in a later line");
+        let moved = under_pointer.iter().find(|(name, _)| *name == at_rest[0].0).unwrap().1;
+        assert_eq!(at_rest[0].1, moved, "the chip stays where it is");
+        // The room: the chip ends inside the row, whose top is CHIP_TOP above the first line.
+        let row_top = wide_rest[0].1.top() - CHIP_TOP;
+        assert!(at_rest[0].1.bottom() <= row_top + height, "the chip is inside the row");
     }
 }

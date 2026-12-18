@@ -230,6 +230,7 @@ mod tests {
             net_unit_cents: 123_450,
             net_total_cents: 246_900,
             skipped,
+            manual: false,
         }
     }
 

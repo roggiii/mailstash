@@ -95,6 +95,17 @@ impl Session {
                     }
                 }
             }
+            Action::AddItem {
+                article,
+                description,
+                quantity,
+                net_unit_cents,
+            } => {
+                (applied, note, level) = self.add_item(mail, article, description, *quantity, *net_unit_cents);
+            }
+            Action::RemoveItem { index, .. } => {
+                (applied, note, level) = self.remove_item(mail, *index);
+            }
             Action::Forward { to } => match &self.outbox {
                 _ if to.is_empty() => {
                     note = "Keine Adresse hinterlegt (Reiter Aktionen): nichts vorbereitet".into();
@@ -198,5 +209,67 @@ impl Session {
             parts.push(format!("Aktion entfernt: {removed}"));
         }
         parts.join(" · ")
+    }
+}
+
+impl Session {
+    /// Adds a position of the person's own to a mail that is on the list. Returns whether it was
+    /// done, the note and its level.
+    fn add_item(
+        &mut self,
+        mail: &Mail,
+        article: &str,
+        description: &str,
+        quantity: i64,
+        net_unit_cents: i64,
+    ) -> (bool, String, Level) {
+        if description.trim().is_empty() || quantity < 1 || net_unit_cents < 0 {
+            let note = "Position nicht hinzugefügt: Beschreibung, Anzahl und Preis prüfen";
+            return (false, note.into(), Level::Warning);
+        }
+        if !self
+            .inventory
+            .add_manual(mail, article, description, quantity, net_unit_cents)
+        {
+            let note = "Position nicht hinzugefügt: die Mail ist noch nicht im Inventar";
+            return (false, note.into(), Level::Warning);
+        }
+        let mut note = format!("Position hinzugefügt: {}", description.trim());
+        let mut level = Level::Info;
+        if !self.save_inventory() {
+            note.push_str(" (Speichern in der Datei fehlgeschlagen)");
+            level = Level::Error;
+        }
+        (true, note, level)
+    }
+
+    /// Takes a position of the person's own off the list for good; one that comes from the
+    /// invoice is refused (it is struck through instead).
+    fn remove_item(&mut self, mail: &Mail, index: usize) -> (bool, String, Level) {
+        let row = self
+            .inventory
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.mail_id == mail.id)
+            .nth(index)
+            .map(|(at, _)| at);
+        match row {
+            Some(at) if self.inventory.items[at].manual => {
+                let item = self.inventory.items.remove(at);
+                let mut note = format!("Position entfernt: {}", item.description);
+                let mut level = Level::Info;
+                if !self.save_inventory() {
+                    note.push_str(" (Speichern in der Datei fehlgeschlagen)");
+                    level = Level::Error;
+                }
+                (true, note, level)
+            }
+            Some(_) => {
+                let note = "Diese Position steht in der Rechnung: sie wird gestrichen, nicht entfernt";
+                (false, note.into(), Level::Warning)
+            }
+            None => (false, "Diese Position gibt es nicht".into(), Level::Error),
+        }
     }
 }

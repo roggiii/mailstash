@@ -405,3 +405,88 @@ fn the_text_log_holds_earlier_and_new_entries_one_per_line() {
     s.event("zwei\nZeilen", None);
     assert_eq!(std::fs::read_to_string(&text).unwrap(), "vorher\nzwei Zeilen\n");
 }
+
+#[test]
+fn a_position_added_by_hand_is_listed_logged_saved_and_can_be_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("inventar.json");
+    let m = invoice_mail(
+        "1",
+        "Rechnung Nr. 5\n1 Kabel    10,00    10,00 EUR\nNettobetrag: 10,00 EUR",
+    );
+    let mut s = session(false, vec![m.clone()]).with_inventory_file(&file);
+    s.act(&m, Action::AddToInventory).unwrap();
+    let add = |description: &str, quantity, cents| Action::AddItem {
+        article: String::new(),
+        description: description.into(),
+        quantity,
+        net_unit_cents: cents,
+    };
+    let e = s.act(&m, add("Versand", 2, 500)).unwrap();
+    assert!(e.applied && e.note.contains("Versand"), "{}", e.note);
+    assert_eq!(s.inventory.items.len(), 2);
+    assert_eq!(s.inventory.total_net_cents(), 1_000 + 1_000);
+    assert!(s.inventory.to_csv().contains("Versand"));
+    // It is kept in the file.
+    let again = session(false, vec![m.clone()]).with_inventory_file(&file);
+    assert_eq!(again.inventory.items.len(), 2);
+    // Nonsense adds nothing.
+    for bad in [add("  ", 1, 100), add("X", 0, 100), add("X", 1, -1)] {
+        assert!(!s.act(&m, bad).unwrap().applied);
+    }
+    assert_eq!(s.inventory.items.len(), 2);
+    // Undo takes the position away again.
+    s.undo().unwrap();
+    assert_eq!(s.inventory.items.len(), 1);
+}
+
+#[test]
+fn a_position_cannot_be_added_to_a_mail_that_is_not_on_the_list() {
+    let m = invoice_mail(
+        "1",
+        "Rechnung Nr. 5\n1 Kabel    10,00    10,00 EUR\nNettobetrag: 10,00 EUR",
+    );
+    let mut s = session(false, vec![m.clone()]);
+    let add = Action::AddItem {
+        article: String::new(),
+        description: "Versand".into(),
+        quantity: 1,
+        net_unit_cents: 500,
+    };
+    let e = s.act(&m, add).unwrap();
+    assert!(!e.applied && e.note.contains("noch nicht im Inventar"), "{}", e.note);
+    assert!(s.inventory.items.is_empty());
+}
+
+#[test]
+fn a_position_of_the_persons_own_is_removed_for_good_but_one_from_the_invoice_only_struck() {
+    let m = invoice_mail(
+        "1",
+        "Rechnung Nr. 5\n1 Kabel    10,00    10,00 EUR\nNettobetrag: 10,00 EUR",
+    );
+    let mut s = session(false, vec![m.clone()]);
+    s.act(&m, Action::AddToInventory).unwrap();
+    let add = Action::AddItem {
+        article: String::new(),
+        description: "Versand".into(),
+        quantity: 1,
+        net_unit_cents: 500,
+    };
+    s.act(&m, add).unwrap();
+    assert_eq!(s.inventory.items.len(), 2);
+    let remove = |index| Action::RemoveItem {
+        index,
+        description: String::new(),
+    };
+    // The invoice's position stays.
+    let refused = s.act(&m, remove(0)).unwrap();
+    assert!(!refused.applied);
+    assert_eq!(s.inventory.items.len(), 2);
+    // The one added by hand goes, and comes back with undo.
+    let e = s.act(&m, remove(1)).unwrap();
+    assert!(e.applied && e.note.contains("Versand"), "{}", e.note);
+    assert_eq!(s.inventory.items.len(), 1);
+    s.undo().unwrap();
+    assert_eq!(s.inventory.items.len(), 2);
+    assert!(s.inventory.items[1].manual);
+}

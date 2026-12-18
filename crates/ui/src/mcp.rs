@@ -431,6 +431,7 @@ impl MailstashApp {
                 net_unit_cents: unit,
                 net_total_cents: unit.saturating_mul(quantity),
                 skipped: false,
+                manual: true,
             });
             self.session.event("KI: Position ergänzt", about);
             self.session

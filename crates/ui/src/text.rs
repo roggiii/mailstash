@@ -43,6 +43,8 @@ pub(crate) fn kind_and_details(e: &LogEntry) -> (&'static str, String) {
         Action::AddToInventory => "Ins Inventar",
         Action::RemoveFromInventory => "Aus Inventar",
         Action::SetItemSkipped { .. } => "Position",
+        Action::AddItem { .. } => "Position neu",
+        Action::RemoveItem { .. } => "Position entfernt",
         // Nothing is sent: what a forward leaves behind is a draft.
         Action::Forward { .. } if e.applied => "Entwurf erstellt",
         Action::Forward { .. } => "Kein Entwurf",

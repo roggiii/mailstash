@@ -22,6 +22,19 @@ pub enum Action {
         description: String,
         skipped: bool,
     },
+    /// The person adds a position of their own to the mail's rows on the inventory list.
+    AddItem {
+        article: String,
+        description: String,
+        quantity: i64,
+        net_unit_cents: i64,
+    },
+    /// The person takes a position of their own off the list for good (`index` counts the mail's
+    /// rows from 0). One that is read from the invoice is struck through instead.
+    RemoveItem {
+        index: usize,
+        description: String,
+    },
     /// Prepares a forward of the mail to this address (an unsent draft; nothing is sent).
     Forward {
         to: String,

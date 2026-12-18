@@ -2,8 +2,16 @@
 
 use crate::*;
 
-/// The rows the inventory list has for the open mail, with the five fields that are kept.
-pub(crate) fn show_inventory_rows(ui: &mut egui::Ui, items: &[InventoryItem]) -> Option<usize> {
+/// Whether the open mail is on the inventory list yet, and which action puts it there.
+#[derive(Clone, Copy)]
+pub(crate) struct ListState<'a> {
+    pub(crate) listed: bool,
+    pub(crate) action: Option<&'a str>,
+}
+
+/// The rows the inventory list has for the open mail, with the five fields that are kept. Only
+/// rows that are on the list can be struck through.
+pub(crate) fn show_inventory_rows(ui: &mut egui::Ui, items: &[InventoryItem], listed: bool) -> Option<usize> {
     let mut clicked = None;
     // The dealer stands once above the positions; a position only names its dealer if it differs.
     let dealer = items.first().map(|i| i.supplier.clone()).unwrap_or_default();
@@ -60,6 +68,10 @@ pub(crate) fn show_inventory_rows(ui: &mut egui::Ui, items: &[InventoryItem]) ->
             }
         });
         let rect = frame.response.rect;
+        if !listed {
+            // A preview: nothing to strike yet.
+            continue;
+        }
         let response = ui
             .interact(rect, egui::Id::unique(("inventory_card", n)), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -100,19 +112,147 @@ pub(crate) fn show_inventory_rows(ui: &mut egui::Ui, items: &[InventoryItem]) ->
     clicked
 }
 
+/// The fields of the form for a position the person adds by hand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ItemForm {
+    open: bool,
+    article: String,
+    description: String,
+    quantity: String,
+    price: String,
+}
+
+impl Default for ItemForm {
+    fn default() -> Self {
+        Self {
+            open: false,
+            article: String::new(),
+            description: String::new(),
+            quantity: "1".into(),
+            price: String::new(),
+        }
+    }
+}
+
+impl ItemForm {
+    /// The position as an action, or why it cannot be made yet.
+    fn action(&self) -> Result<Action, &'static str> {
+        if self.description.trim().is_empty() {
+            return Err("Beschreibung fehlt");
+        }
+        let quantity = self.quantity.trim().parse::<i64>().ok().filter(|q| *q >= 1);
+        let quantity = quantity.ok_or("Anzahl muss eine ganze Zahl ab 1 sein")?;
+        let price = parse_amount_cents(&self.price.replace(' ', "")).filter(|c| *c >= 0);
+        let net_unit_cents = price.ok_or("Netto Einzel fehlt oder ist keine Zahl (z. B. 12,50)")?;
+        Ok(Action::AddItem {
+            article: self.article.clone(),
+            description: self.description.clone(),
+            quantity,
+            net_unit_cents,
+        })
+    }
+}
+
+/// What the person did in the inventory column of the mailbox view.
+#[derive(Default)]
+pub(crate) struct AnalysisClick {
+    /// The position whose card was clicked: struck through, or taken back.
+    pub(crate) strike: Option<usize>,
+    /// A position to add, from the form.
+    pub(crate) add: Option<Action>,
+}
+
+/// The form below the cards: a button opens it, "Hinzufügen" hands the position back.
+fn show_item_form(ui: &mut egui::Ui, form: &mut ItemForm) -> Option<Action> {
+    let mut added = None;
+    if !form.open {
+        if ui.button("+ Position hinzufügen").clicked() {
+            form.open = true;
+        }
+        return None;
+    }
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new("Position hinzufügen").strong());
+        // Each field is named by the label above or beside it, for screen readers too.
+        let name = ui.weak("Beschreibung");
+        ui.add(
+            egui::TextEdit::singleline(&mut form.description)
+                .desired_width(f32::INFINITY)
+                .hint_text("z. B. Versandkosten"),
+        )
+        .labelled_by(name.id);
+        let name = ui.weak("Händlernummer (optional)");
+        ui.add(egui::TextEdit::singleline(&mut form.article).desired_width(f32::INFINITY))
+            .labelled_by(name.id);
+        egui::Grid::new("item_form").num_columns(2).show(ui, |ui| {
+            let name = ui.weak("Anzahl");
+            ui.add(egui::TextEdit::singleline(&mut form.quantity).desired_width(70.0))
+                .labelled_by(name.id);
+            ui.end_row();
+            let name = ui.weak("Netto Einzel (€)");
+            ui.add(egui::TextEdit::singleline(&mut form.price).desired_width(70.0))
+                .labelled_by(name.id);
+            ui.end_row();
+        });
+        let action = form.action();
+        ui.horizontal(|ui| {
+            let ready = action.is_ok();
+            let add = ui.add_enabled(ready, egui::Button::new("Hinzufügen"));
+            let add = match &action {
+                Err(why) => add.on_disabled_hover_text(*why),
+                Ok(_) => add,
+            };
+            if add.clicked() {
+                added = action.ok();
+            }
+            if ui.button("Abbrechen").clicked() {
+                *form = ItemForm::default();
+            }
+        });
+    });
+    if added.is_some() {
+        *form = ItemForm::default();
+    }
+    added
+}
+
 impl MailstashApp {
     /// What the program read from the mail and what went onto the inventory list for it.
-    pub(crate) fn show_analysis(ui: &mut egui::Ui, mail: &Mail, rows: &[InventoryItem], height: f32) -> Option<usize> {
-        let mut clicked = None;
+    pub(crate) fn show_analysis(
+        ui: &mut egui::Ui,
+        mail: &Mail,
+        rows: &[InventoryItem],
+        list: ListState<'_>,
+        form: &mut ItemForm,
+        height: f32,
+    ) -> AnalysisClick {
+        let mut click = AnalysisClick::default();
         ui.label(egui::RichText::new("Positionen fürs Inventar").size(18.0).strong());
+        if !list.listed {
+            ui.weak(match list.action {
+                Some(name) => format!(
+                    "Noch nicht im Inventar: so würde die Mail übernommen. Mit der Aktion \"{name}\" \
+                     (oder der Taste I) in der Mail-Liste wird dieser Bereich aktiv und die Positionen \
+                     kommen ins Inventar."
+                ),
+                None => "Keine Aktion nimmt Mails ins Inventar auf (Reiter Aktionen).".into(),
+            });
+        }
         ui.separator();
         egui::ScrollArea::vertical()
             .id_salt("analysis")
             .max_height(height)
             .show(ui, |ui| {
-                clicked = show_inventory_rows(ui, rows);
+                // Before the mail is on the list the positions are only shown, greyed out: nothing
+                // in here can be used yet.
+                ui.add_enabled_ui(list.listed, |ui| {
+                    click.strike = show_inventory_rows(ui, rows, list.listed);
+                    click.add = show_item_form(ui, form);
+                });
                 ui.separator();
-                for a in &mail.attachments {
+                // What was read from the attachments is shown once the mail is on the list.
+                for a in mail.attachments.iter().filter(|_| list.listed) {
                     if let Some(text) = &a.text {
                         // A heading does not wrap, so the long file name stands in a line of its own.
                         ui.add(egui::Label::new(egui::RichText::new(&a.name).weak()).truncate());
@@ -124,7 +264,7 @@ impl MailstashApp {
                     }
                 }
             });
-        clicked
+        click
     }
 
     /// The inventory list: dealer, dealer's article number, quantity, description and net price.
@@ -305,8 +445,9 @@ impl MailstashApp {
                                 if ui
                                     .button("Entfernen")
                                     .on_hover_text(
-                                        "Nimmt die Position aus der Liste. In der Mail-Ansicht steht sie \
-                                         rot durchgestrichen und lässt sich dort zurücknehmen.",
+                                        "Nimmt die Position aus der Liste. Aus der Rechnung gelesene Positionen \
+                                         stehen in der Mail-Ansicht rot durchgestrichen und lassen sich dort \
+                                         zurücknehmen; selbst angelegte sind danach ganz weg.",
                                     )
                                     .clicked()
                                 {

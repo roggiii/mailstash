@@ -23,6 +23,10 @@ pub struct InventoryItem {
     /// not in the export.
     #[serde(default)]
     pub skipped: bool,
+    /// The person added this position by hand: it is not in the invoice, so taking it off the list
+    /// removes it for good instead of striking it through.
+    #[serde(default)]
+    pub manual: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +53,7 @@ impl Inventory {
             net_unit_cents: unit,
             net_total_cents: total,
             skipped: false,
+            manual: false,
         };
         let new: Vec<InventoryItem> = if invoice.lines.is_empty() {
             match invoice.net_cents {
@@ -74,6 +79,54 @@ impl Inventory {
         let added = new.len();
         self.items.extend(new);
         added
+    }
+
+    /// The rows the mail has or would get on the list: its rows if it is on the list, else what
+    /// adding it would put there. Changes nothing.
+    pub fn preview(&self, mail: &Mail, invoice: &Invoice) -> Vec<InventoryItem> {
+        if self.has_mail(&mail.id) {
+            return self.items.iter().filter(|i| i.mail_id == mail.id).cloned().collect();
+        }
+        let mut scratch = Inventory::default();
+        scratch.add_from_invoice(mail, invoice);
+        scratch.items
+    }
+
+    /// Whether the mail's positions are on the list.
+    pub fn has_mail(&self, mail_id: &str) -> bool {
+        self.items.iter().any(|i| i.mail_id == mail_id)
+    }
+
+    /// Adds one position by hand to the rows of a mail that is on the list, right after its last
+    /// row. The dealer, invoice number and date are taken over from the mail's other rows.
+    /// Returns `false` when the mail is not on the list: there is nothing to add to.
+    pub fn add_manual(
+        &mut self,
+        mail: &Mail,
+        article: &str,
+        description: &str,
+        quantity: i64,
+        net_unit_cents: i64,
+    ) -> bool {
+        let Some(last) = self.items.iter().rposition(|i| i.mail_id == mail.id) else {
+            return false;
+        };
+        let row = &self.items[last];
+        let item = InventoryItem {
+            mail_id: mail.id.clone(),
+            supplier: row.supplier.clone(),
+            article: article.trim().to_string(),
+            invoice_number: row.invoice_number.clone(),
+            date: mail.date.clone(),
+            description: description.trim().to_string(),
+            quantity,
+            net_unit_cents,
+            net_total_cents: quantity.saturating_mul(net_unit_cents),
+            skipped: false,
+            manual: true,
+        };
+        self.items.insert(last + 1, item);
+        true
     }
 
     /// Takes all rows of this mail off the list; returns how many there were.
@@ -167,6 +220,44 @@ mod tests {
         assert_eq!(list.add_from_invoice(&mail(), &inv), 0);
         assert_eq!(list.total_net_cents(), 17_800);
         assert_eq!(list.items[0].article, "DOCK-01");
+    }
+
+    #[test]
+    fn a_position_added_by_hand_joins_the_rows_of_its_mail() {
+        let mut inv = Inventory::default();
+        let m = mail();
+        let other = Mail {
+            id: "m2".into(),
+            from: "Anderer <a@b.example>".into(),
+            ..Mail::default()
+        };
+        inv.add_from_invoice(&m, &analyze("Rechnung\nNetto 10,00 EUR"));
+        inv.add_from_invoice(&other, &analyze("Rechnung\nNetto 5,00 EUR"));
+        inv.add_manual(&m, " A-1 ", " Versand ", 3, 250);
+        assert_eq!(inv.items.len(), 3);
+        // Right behind the first mail's row, in front of the other mail's.
+        let added = &inv.items[1];
+        assert_eq!(
+            (added.mail_id.as_str(), added.supplier.as_str()),
+            ("m1", "Lieferant GmbH")
+        );
+        assert_eq!((added.article.as_str(), added.description.as_str()), ("A-1", "Versand"));
+        assert_eq!(
+            (added.quantity, added.net_unit_cents, added.net_total_cents),
+            (3, 250, 750)
+        );
+        assert_eq!(inv.items[2].mail_id, "m2");
+        // A mail that is not on the list has nothing to add to; the preview shows what adding it would do.
+        let third = Mail {
+            id: "m3".into(),
+            from: "Neu <n@x.example>".into(),
+            ..Mail::default()
+        };
+        assert!(!inv.add_manual(&third, "", "X", 1, 100));
+        assert_eq!(inv.items.len(), 3);
+        let invoice = analyze("Rechnung Nr. 9\nNetto 20,00 EUR");
+        assert_eq!(inv.preview(&third, &invoice).len(), 1);
+        assert_eq!(inv.items.len(), 3, "a preview changes nothing");
     }
 
     #[test]

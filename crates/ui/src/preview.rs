@@ -278,17 +278,4 @@ impl MailstashApp {
             ctx.copy_text(copied);
         }
     }
-
-    /// The right column of a mail that is not marked for the inventory: nothing is read from it.
-    pub(crate) fn show_not_marked(ui: &mut egui::Ui, inventory_action: Option<&str>) {
-        ui.label(egui::RichText::new("Inventar").size(18.0).strong());
-        ui.separator();
-        ui.weak(match inventory_action {
-            Some(name) => format!(
-                "Diese Mail ist nicht zum Inventarisieren markiert, deshalb wird nichts aus ihr gelesen. \
-                 Mit der Aktion \"{name}\" (oder der Taste I) wird sie gelesen und ins Inventar aufgenommen."
-            ),
-            None => "Keine Aktion nimmt Mails ins Inventar auf (Reiter Aktionen).".into(),
-        });
-    }
 }
