@@ -74,6 +74,7 @@ impl MailstashApp {
         }
         let arrow = drop_button(ui, "Postfach wechseln");
         let mut chosen = None;
+        let mut load_demo = false;
         // Centred under both buttons, and as wide as the longest name needs.
         let both = manager.rect.union(arrow.rect);
         let list = egui::Popup::menu(&arrow).anchor(both).align(egui::RectAlign::BOTTOM);
@@ -97,7 +98,18 @@ impl MailstashApp {
             if !free {
                 ui.weak(JOBS_FIRST);
             }
+            // The invented mails are offered by debug builds and with `--simulate_mails`.
+            if cfg!(debug_assertions) || self.simulating {
+                ui.separator();
+                if ui.add_enabled(free, egui::Button::new("Demo-Postfach laden")).clicked() {
+                    load_demo = true;
+                    ui.close();
+                }
+            }
         });
+        if load_demo {
+            self.load_demo_later();
+        }
         if let Some(n) = chosen {
             self.switch_to(ui.ctx(), n);
         }

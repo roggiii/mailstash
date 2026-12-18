@@ -319,6 +319,21 @@ pub(crate) fn mail_row<'a>(
     }
 }
 
+/// The row at the end of the list that asks for the next batch of mails, as Outlook has it.
+/// Returns whether it was clicked.
+fn show_load_more(ui: &mut egui::Ui, height: f32, fetching: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let label = if fetching {
+        "Lade weitere Mails …".to_string()
+    } else {
+        format!("Weitere {} Mails laden", mailstash_connect::BATCH)
+    };
+    let button = egui::Button::new(label).min_size(egui::vec2(200.0, 30.0));
+    let spot = egui::Rect::from_center_size(rect.center_top() + egui::vec2(0.0, 40.0), egui::vec2(200.0, 30.0));
+    ui.put(spot, |ui: &mut egui::Ui| ui.add_enabled(!fetching, button))
+        .clicked()
+}
+
 impl MailstashApp {
     /// Whether the marked rows are lit right now. When the warning opens they light up twice; a mail
     /// opened from it blinks three times. Then the mark is over.
@@ -385,6 +400,10 @@ impl MailstashApp {
         // Rows keep this height; it has room for every chip, so that none moves when the pointer comes.
         let row_height = row_height(ui, &self.session.actions, self.row_width);
         let count = self.mails.len();
+        // The button for the next batch is the row after the last mail.
+        let more = self.more_to_load();
+        let fetching = self.is_fetching();
+        let mut load_more = false;
         let mut clicked: Option<(usize, Option<String>)> = None;
         let prev_hot = self.hot_row;
         let mut hot_now = None;
@@ -401,8 +420,12 @@ impl MailstashApp {
             if let Some(index) = self.scroll_to.take() {
                 list = list.vertical_scroll_offset(index as f32 * (row_height + ui.spacing().item_spacing.y));
             }
-            let shown = list.show_rows(ui, row_height, count, |ui, range| {
+            let shown = list.show_rows(ui, row_height, count + usize::from(more), |ui, range| {
                 for i in range {
+                    if i == count {
+                        load_more = show_load_more(ui, row_height, fetching);
+                        continue;
+                    }
                     let mail = &self.mails[i];
                     let active: &[String] = self.session.tags.get(&mail.id).map_or(&[], Vec::as_slice);
                     let assigned = self.assigned_folder(mail);
@@ -446,6 +469,9 @@ impl MailstashApp {
             let end = ((top + height - row_height) / step).floor() as usize + 1;
             self.rows_in_view = first..end;
         });
+        if load_more {
+            self.load_more(ui.ctx());
+        }
         self.hot_row = hot_now;
         if let Some((i, tag)) = clicked {
             self.selected = i;

@@ -11,7 +11,10 @@ fn datei_and_einstellungen_are_two_menus_next_to_each_other() {
     h.get_by_label("Datei").click();
     h.run();
     assert!(h.query_by_label("Quelle öffnen...").is_none());
-    h.get_by_label("Demo-Postfach laden");
+    assert!(
+        h.query_by_label("Demo-Postfach laden").is_none(),
+        "the demo mailbox is in the arrow next to Postfächer"
+    );
     h.get_by_label("Inventar als CSV speichern");
     h.get_by_label("Beenden");
     assert!(h.query_by_label("Theme").is_none(), "the settings are not inside Datei");
@@ -38,7 +41,7 @@ fn the_datei_menu_has_a_fixed_width() {
     h.get_by_label("Datei").click();
     h.run();
     // The entries fill the menu, so their width is the menu's.
-    for entry in ["Demo-Postfach laden", "Beenden"] {
+    for entry in ["Inventar als CSV speichern", "Beenden"] {
         let width = h.get_by_label(entry).rect().width();
         assert!((width - 380.0).abs() < 1.0, "{entry}: {width}");
     }
@@ -50,7 +53,7 @@ fn the_demo_mailbox_can_be_loaded_from_the_datei_menu() {
     let temp = tempfile::tempdir().expect("temp folder");
     h.state_mut().demo_dir = temp.path().join("demo");
     h.state_mut().session.inventory.items.clear();
-    h.get_by_label("Datei").click();
+    h.get_by_label("Postfach wechseln").click();
     h.run();
     h.get_by_label("Demo-Postfach laden").click();
     // The bar moves for a moment, so the window never settles at once: step instead of run.
@@ -124,7 +127,7 @@ fn the_progress_bar_is_drawn_before_the_demo_mailbox_is_read() {
     let mut h = harness();
     let temp = tempfile::tempdir().expect("temp folder");
     h.state_mut().demo_dir = temp.path().join("demo");
-    h.get_by_label("Datei").click();
+    h.get_by_label("Postfach wechseln").click();
     h.run();
     h.get_by_label("Demo-Postfach laden").click();
     h.step();

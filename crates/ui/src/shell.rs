@@ -177,10 +177,6 @@ impl MailstashApp {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Datei", |ui| {
                 ui.set_width(MENU_WIDTH);
-                if (cfg!(debug_assertions) || self.simulating) && ui.button("Demo-Postfach laden").clicked() {
-                    self.load_demo_later();
-                    ui.close();
-                }
                 if ui.button("Inventar als CSV speichern").clicked() {
                     self.message = match std::fs::write("inventar.csv", self.session.inventory.to_csv()) {
                         Ok(()) => {

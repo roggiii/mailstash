@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError, TryLockError, mpsc};
 
-use mailstash_connect::{Connection, Progress};
+use mailstash_connect::{BATCH, Connection, Progress};
 use mailstash_core::mail::parse_eml;
 use mailstash_core::snapshot::{Mover, SharedSnapshot, Snapshot, SnapshotBackend};
 
@@ -54,11 +54,15 @@ pub(crate) struct Live {
     fetching: String,
     /// How far the running fetch is; the status line shows it.
     pub(crate) progress: Arc<Progress>,
+    /// How many of the newest mails of the folder are fetched; the person asks for more.
+    limit: usize,
+    /// The last fetch got as many mails as were asked for, so the folder probably has more.
+    more: bool,
 }
 
 /// Fetches `folder` and reads the mails; those in `have` are taken over as they are.
 pub(crate) fn fetch(shared: SharedConnection, folder: &str, have: HashMap<String, Mail>) -> Fetch {
-    fetch_with(shared, folder, have, Arc::default())
+    fetch_with(shared, folder, have, Arc::default(), BATCH)
 }
 
 /// Like [`fetch`], and tells `progress` how far it is.
@@ -67,9 +71,11 @@ pub(crate) fn fetch_with(
     folder: &str,
     mut have: HashMap<String, Mail>,
     progress: Arc<Progress>,
+    limit: usize,
 ) -> Fetch {
     let mut connection = shared.lock().unwrap_or_else(PoisonError::into_inner);
     connection.watch(progress);
+    connection.set_limit(limit);
     let known: HashSet<String> = have.keys().cloned().collect();
     let content = connection.folders().and_then(|folders| {
         connection.work_in(folder);
@@ -96,6 +102,8 @@ pub(crate) fn fetch_with(
 impl MailstashApp {
     /// Replaces what is shown with the server mailbox.
     pub(crate) fn open_live(&mut self, connection: SharedConnection, content: Snapshot) {
+        // The first fetch asked for one batch: a full one means there may be more.
+        let more = content.mails.len() >= BATCH;
         let shared = SharedSnapshot::new(Mutex::new(content));
         let label = connection.lock().unwrap_or_else(PoisonError::into_inner).label();
         let backend = SnapshotBackend::new(label.clone(), shared.clone()).with_mover(mover(connection.clone()));
@@ -115,6 +123,8 @@ impl MailstashApp {
             running: None,
             fetching: String::new(),
             progress: Arc::default(),
+            limit: BATCH,
+            more,
         });
     }
 
@@ -140,9 +150,10 @@ impl MailstashApp {
         let (sender, receiver) = mpsc::channel();
         live.progress = Arc::default();
         let progress = live.progress.clone();
+        let limit = live.limit;
         std::thread::spawn(move || {
             // Fails only when another source was opened in the meantime.
-            let _ = sender.send(fetch_with(connection, &folder, have, progress));
+            let _ = sender.send(fetch_with(connection, &folder, have, progress, limit));
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }
@@ -197,10 +208,27 @@ impl MailstashApp {
 
     /// Shows the mails of `folder`; a server is asked for the newest ones.
     pub(crate) fn work_in(&mut self, folder: String, ctx: &egui::Context) {
+        if let Some(live) = &mut self.live {
+            live.limit = BATCH;
+        }
         self.folder = folder;
         self.selected = 0;
         self.analysis_cache = None;
         self.reload();
+        self.fetch_live(Some(ctx.clone()));
+    }
+
+    /// Whether the folder probably has more mails than are shown: the last fetch got as many as
+    /// were asked for. Offered only for a server mailbox.
+    pub(crate) fn more_to_load(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.more)
+    }
+
+    /// Asks the server for the next batch of the folder's mails.
+    pub(crate) fn load_more(&mut self, ctx: &egui::Context) {
+        if let Some(live) = &mut self.live {
+            live.limit += BATCH;
+        }
         self.fetch_live(Some(ctx.clone()));
     }
 
@@ -240,6 +268,7 @@ impl MailstashApp {
                 let new = content.mails.iter().filter(|m| !old.contains(m.id.as_str())).count();
                 // What was read from other folders before stays, so jobs can still show their mails.
                 let fetched: HashSet<String> = content.mails.iter().map(|m| m.id.clone()).collect();
+                live.more = fetched.len() >= live.limit;
                 let others = shared.mails.iter();
                 let others = others.filter(|m| m.folder != live.fetching && !fetched.contains(&m.id));
                 content.mails.extend(others.cloned());
@@ -314,6 +343,79 @@ mod tests {
                 mime: Some(format!("Subject: {}\r\n\r\ntext", self.0).into_bytes()),
             }])
         }
+    }
+
+    /// A folder with 120 mails that gives as many of the newest as it is asked for.
+    struct Big {
+        limit: usize,
+    }
+
+    impl Connection for Big {
+        fn label(&self) -> String {
+            "Server".into()
+        }
+
+        fn folders(&mut self) -> Result<Vec<String>, String> {
+            Ok(vec!["Inbox".into()])
+        }
+
+        fn move_mail(&mut self, _id: &str, _folder: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn set_limit(&mut self, limit: usize) {
+            self.limit = limit;
+        }
+
+        fn fetch(&mut self, known: &HashSet<String>) -> Result<Vec<Fetched>, String> {
+            Ok((0..120usize.min(self.limit))
+                .map(|n| {
+                    let id = format!("m{n:03}");
+                    let mime = (!known.contains(&id)).then(|| format!("Subject: {id}\r\n\r\ntext").into_bytes());
+                    Fetched { id, mime }
+                })
+                .collect())
+        }
+    }
+
+    fn wait_for_fetch(app: &mut MailstashApp, ctx: &egui::Context) {
+        for _ in 0..300 {
+            app.poll_live(ctx);
+            if !app.is_fetching() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the fetch did not finish");
+    }
+
+    #[test]
+    fn the_next_batch_is_asked_for_until_the_folder_has_no_more() {
+        let mut app = MailstashApp::default();
+        let fetched = fetch(
+            Arc::new(Mutex::new(Box::new(Big { limit: 0 }))),
+            "Inbox",
+            HashMap::new(),
+        );
+        app.open_live(fetched.connection, fetched.content.unwrap());
+        let ctx = egui::Context::default();
+        // Opening the mailbox got the first batch; as many as asked for means there may be more.
+        assert_eq!(app.mails.len(), BATCH);
+        assert!(app.more_to_load());
+        app.load_more(&ctx);
+        wait_for_fetch(&mut app, &ctx);
+        assert_eq!(app.mails.len(), 2 * BATCH);
+        assert!(app.more_to_load());
+        // The last batch has only 20 mails left: nothing more to ask for.
+        app.load_more(&ctx);
+        wait_for_fetch(&mut app, &ctx);
+        assert_eq!(app.mails.len(), 120);
+        assert!(!app.more_to_load());
+        // Another folder starts with the first batch again.
+        app.work_in("Inbox".into(), &ctx);
+        wait_for_fetch(&mut app, &ctx);
+        assert_eq!(app.mails.len(), BATCH);
+        assert!(app.more_to_load());
     }
 
     #[test]

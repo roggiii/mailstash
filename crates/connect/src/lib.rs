@@ -113,6 +113,10 @@ pub struct Fetched {
     pub mime: Option<Vec<u8>>,
 }
 
+/// How many of the newest mails of a folder are fetched at first, and how many more each time the
+/// person asks for the next batch.
+pub const BATCH: usize = 50;
+
 /// How far a fetch is: `done` of `total` mails. `total` is 0 until the list of mails is known.
 #[derive(Debug, Default)]
 pub struct Progress {
@@ -148,6 +152,9 @@ pub trait Connection: Send {
     /// The newest mails of the inbox, newest first. Mails in `known` come without their content.
     /// Blocks until done.
     fn fetch(&mut self, known: &HashSet<String>) -> Result<Vec<Fetched>, String>;
+    /// How many of the newest mails [`Self::fetch`] returns; a connection that cannot limit them
+    /// ignores it. Starts at [`BATCH`].
+    fn set_limit(&mut self, _limit: usize) {}
     /// Where [`Self::fetch`] reports how far it is; connections that cannot say ignore it.
     fn watch(&mut self, _progress: Arc<Progress>) {}
     /// The folder, as [`Self::folders`] names it, that [`Self::fetch`] reads from now on.

@@ -7,10 +7,8 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{Account, GRAPH, Token, Web, encode, refreshed};
-use crate::{Connection, Fetched, Keep, Progress};
+use crate::{BATCH, Connection, Fetched, Keep, Progress};
 
-/// How many of the newest mails of the inbox are shown.
-const NEWEST: usize = 50;
 /// Folders deeper than this are left out.
 const DEEPEST: usize = 8;
 /// What every list of folders asks for.
@@ -33,6 +31,8 @@ pub(super) struct Inbox {
     fingerprint: String,
     remark: Option<String>,
     progress: Option<Arc<Progress>>,
+    /// How many of the newest mails are fetched.
+    limit: usize,
 }
 
 impl Inbox {
@@ -51,6 +51,7 @@ impl Inbox {
             fingerprint: String::new(),
             remark: None,
             progress: None,
+            limit: BATCH,
         }
     }
 
@@ -217,6 +218,10 @@ impl Connection for Inbox {
         Ok(paths)
     }
 
+    fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+    }
+
     fn watch(&mut self, progress: Arc<Progress>) {
         self.progress = Some(progress);
     }
@@ -227,6 +232,7 @@ impl Connection for Inbox {
 
     fn fetch(&mut self, known: &HashSet<String>) -> Result<Vec<Fetched>, String> {
         let user = self.root.clone();
+        let limit = self.limit;
         let folder = match self.folder.as_str() {
             "Inbox" => "inbox".to_string(),
             path => encode(
@@ -236,7 +242,7 @@ impl Connection for Inbox {
             ),
         };
         let url =
-            format!("{user}/mailFolders/{folder}/messages?$top={NEWEST}&$orderby=receivedDateTime%20desc&$select=id");
+            format!("{user}/mailFolders/{folder}/messages?$top={limit}&$orderby=receivedDateTime%20desc&$select=id");
         let list = self.get("Liste der Mails", &url)?;
         let unreadable = "Liste der Mails nicht lesbar";
         let list: Value = serde_json::from_slice(&list).map_err(|_| unreadable.to_string())?;
