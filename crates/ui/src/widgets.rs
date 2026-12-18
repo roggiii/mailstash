@@ -178,6 +178,20 @@ pub(crate) fn sync_icon(painter: &egui::Painter, area: egui::Rect) {
     }
 }
 
+/// A branch of three dots: the sign of a repository.
+pub(crate) fn repository_icon(painter: &egui::Painter, area: egui::Rect, color: egui::Color32) {
+    let line = egui::Stroke::new(1.4, color);
+    let at = |x: f32, y: f32| egui::pos2(area.left() + area.width() * x, area.top() + area.height() * y);
+    let (top, bottom, side) = (at(0.25, 0.14), at(0.25, 0.86), at(0.75, 0.3));
+    let fork = at(0.25, 0.62);
+    painter.line_segment([top, bottom], line);
+    painter.line_segment([side, at(0.75, 0.42)], line);
+    painter.line_segment([at(0.75, 0.42), fork], line);
+    for dot in [top, bottom, side] {
+        painter.circle_filled(dot, 2.2, color);
+    }
+}
+
 /// The width a text field needs for the longest of `texts`, between `min` and `max`.
 pub(crate) fn text_width<'a>(ui: &egui::Ui, texts: impl Iterator<Item = &'a str>, min: f32, max: f32) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());

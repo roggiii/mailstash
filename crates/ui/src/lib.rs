@@ -243,6 +243,8 @@ pub struct MailstashApp {
     /// status line shows the progress bar before the window is busy reading.
     demo_loading: u8,
     /// The test mails of the demo mailbox are what is shown.
+    /// The program draws its own title bar, the window has none of Windows.
+    pub(crate) own_title_bar: bool,
     pub(crate) demo_open: bool,
     /// When the progress bar was asked for; it stays for `BUSY_TIME`, so that a short load is seen.
     busy_since: Option<std::time::Instant>,
@@ -314,6 +316,7 @@ impl Default for MailstashApp {
             switcher: Switcher::default(),
             reopen: false,
             demo_loading: 0,
+            own_title_bar: true,
             demo_open: false,
             busy_since: None,
             busy_text: "",
@@ -645,6 +648,12 @@ impl eframe::App for MailstashApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.own_title_bar {
+            egui::Panel::top("title_bar")
+                .frame(egui::Frame::NONE)
+                .exact_size(32.0)
+                .show(ui, |ui| self.show_title_bar(ui));
+        }
         egui::CentralPanel::default().show(ui, |ui| self.show(ui));
         mascot::show(ui.ctx());
     }

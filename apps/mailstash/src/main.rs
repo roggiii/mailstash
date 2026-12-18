@@ -29,6 +29,8 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Mailstash")
         .with_inner_size([1400.0, 860.0])
+        // The program draws its own title bar (with the link to GitHub): `show_title_bar`.
+        .with_decorations(false)
         // Small enough to fill half a screen, also with Windows scaling.
         .with_min_inner_size([640.0, 500.0]);
     // The window and taskbar icon; without it Windows shows the generic placeholder.
