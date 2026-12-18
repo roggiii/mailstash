@@ -4,12 +4,12 @@
 //! need the browser again. Nothing of that is written anywhere.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::Mutex;
 
 use mailstash_connect::{Account, Settings};
 use serde_json::{Value, json};
 
-use crate::live::{Fetch, SharedConnection, fetch};
+use crate::live::SharedConnection;
 use crate::*;
 
 /// The button keeps this width, whatever name stands under it.
@@ -48,8 +48,6 @@ pub(crate) struct Switcher {
     /// Asked for over MCP, done with the next frame.
     wanted: Option<usize>,
     sync_wanted: bool,
-    /// A change that is fetching.
-    running: Option<(Chosen, mpsc::Receiver<Fetch>)>,
     /// The change the person asked for while jobs are open: they are asked first, as the jobs
     /// would be thrown away.
     question: Option<Switch>,
@@ -71,7 +69,6 @@ impl Switcher {
     pub(crate) fn opened(&mut self, chosen: Chosen, connection: SharedConnection) {
         self.opened.insert(chosen.key.clone(), connection);
         self.current = Some(chosen);
-        self.running = None;
     }
 }
 
@@ -115,12 +112,17 @@ impl MailstashApp {
             // The invented mails are offered by debug builds and with `--simulate_mails`.
             if cfg!(debug_assertions) || self.simulating {
                 ui.separator();
-                if ui.button("Demo-Postfach laden").clicked() {
+                if ui
+                    .add(egui::Button::selectable(self.demo_open, "Demo-Postfach laden"))
+                    .clicked()
+                {
                     load_demo = true;
                     ui.close();
                 }
                 let slow = "2000 erfundene Mails, jede Mail braucht 0,1 s zum Holen oder Verschieben";
-                if ui.button("Test-Server (langsam)").on_hover_text(slow).clicked() {
+                let shown = self.shown_mailbox().is_some_and(|c| c.key == TEST_SERVER_ID);
+                let entry = egui::Button::selectable(shown, "Test-Server (langsam)");
+                if ui.add(entry).on_hover_text(slow).clicked() {
                     test_server = true;
                     ui.close();
                 }
@@ -139,6 +141,9 @@ impl MailstashApp {
 
     /// Changes to what was chosen; with open jobs only after the person agreed that they go.
     fn change_to(&mut self, ctx: &egui::Context, what: Switch) {
+        if self.jobs_running() {
+            return;
+        }
         if self.session.jobs().is_empty() {
             self.do_change(ctx, what);
         } else {
@@ -162,15 +167,7 @@ impl MailstashApp {
             name: fake_server::NAME.into(),
         };
         let connection: SharedConnection = Arc::new(Mutex::new(Box::new(fake_server::FakeServer::new())));
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(fetch(connection, "Inbox", HashMap::new()));
-            ctx.request_repaint();
-        });
-        self.switcher.running = Some((chosen, receiver));
-        self.message = "Hole Mails …".into();
-        self.show_busy("Hole Mails …");
+        self.open_now(ctx, chosen, connection);
     }
 
     /// The question before open jobs are thrown away by a change.
@@ -185,6 +182,7 @@ impl MailstashApp {
             let word = if jobs == 1 { "offener Job" } else { "offene Jobs" };
             ui.strong(format!("{jobs} {word}"));
             ui.label("Beim Wechseln werden alle offenen Jobs verworfen. Trotzdem wechseln?");
+            space_above_buttons(ui);
             ui.horizontal(|ui| {
                 yes = ui.button("Ja, verwerfen und wechseln").clicked();
                 no = ui.button("Abbrechen").clicked();
@@ -283,14 +281,17 @@ impl MailstashApp {
             self.open_and_sign_in(ctx);
             return;
         };
-        let (sender, receiver) = mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(fetch(connection, "Inbox", HashMap::new()));
-            ctx.request_repaint();
-        });
-        self.switcher.running = Some((chosen, receiver));
-        self.message = "Hole Mails …".into();
+        self.open_now(ctx, chosen, connection);
+    }
+
+    /// Shows the mailbox at once and fetches its mails into it.
+    fn open_now(&mut self, ctx: &egui::Context, chosen: Chosen, connection: SharedConnection) {
+        // The test server is not a mailbox of the person: the next start must not open it.
+        if chosen.id != TEST_SERVER_ID {
+            self.remember_opened(&chosen);
+        }
+        self.switcher.opened(chosen, connection.clone());
+        self.open_empty(connection, ctx);
     }
 
     /// Notes which mailbox to open at the next start.
@@ -318,39 +319,6 @@ impl MailstashApp {
         settings.selected = n;
         self.save_connection(&settings);
         self.open_silently(ctx);
-    }
-
-    /// Takes over a finished change.
-    pub(crate) fn poll_switch(&mut self, ctx: &egui::Context) {
-        let Some((_, receiver)) = &self.switcher.running else {
-            return;
-        };
-        let Ok(result) = receiver.try_recv() else {
-            // In case the wake-up of the thread is missed.
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
-            return;
-        };
-        let Some((chosen, _)) = self.switcher.running.take() else {
-            return;
-        };
-        match result.content {
-            // A job may have been made while the mails were fetched.
-            Ok(_) if !self.session.jobs().is_empty() => self.fail(Level::Warning, JOBS_FIRST),
-            Ok(content) => {
-                // The test server is not a mailbox of the person: the next start must not open it.
-                if chosen.id != TEST_SERVER_ID {
-                    self.remember_opened(&chosen);
-                }
-                self.switcher.opened(chosen, result.connection.clone());
-                self.open_live(result.connection, content);
-            }
-            Err(why) => {
-                // The next try signs in again.
-                self.switcher.opened.remove(&chosen.key);
-                drop(result.connection.lock().unwrap_or_else(PoisonError::into_inner));
-                self.fail(Level::Error, format!("Postfach nicht gewechselt: {why}"));
-            }
-        }
     }
 }
 
@@ -410,13 +378,9 @@ mod tests {
             .opened(Chosen::from(&account), Arc::new(Mutex::new(Box::new(Fake))));
         let ctx = egui::Context::default();
         app.switch_to(&ctx, 0);
-        for _ in 0..200 {
-            app.poll_switch(&ctx);
-            if app.live.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        // The mailbox is there at once, empty; its mails come in.
+        assert!(app.live.is_some() && app.mails.is_empty() && app.is_fetching());
+        wait_for_fetch(&mut app, &ctx);
         assert!(app.connection.is_none());
         assert_eq!(app.mails[0].subject, "hallo");
         assert_eq!(app.shown_mailbox().map(|c| c.name.as_str()), Some("Zweites"));
@@ -477,16 +441,47 @@ mod tests {
         };
         let ctx = egui::Context::default();
         app.change_to(&ctx, Switch::TestServer);
-        for _ in 0..600 {
-            app.poll_switch(&ctx);
-            if app.live.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for_fetch(&mut app, &ctx);
         assert_eq!(app.mails.len(), mailstash_connect::BATCH);
         assert_eq!(app.mailbox_name(), Some("Test-Server"));
         assert!(app.more_to_load(), "there are more than one batch");
         assert_eq!(app.saved_settings().last_opened.as_deref(), Some("echt"));
+    }
+
+    #[test]
+    fn a_switch_shows_the_empty_mailbox_at_once_and_the_bar_counts_the_mails_into_it() {
+        let mut app = MailstashApp::default();
+        let ctx = egui::Context::default();
+        app.use_folders(&["Alt"]);
+        assert!(!app.mails.is_empty(), "something is shown before");
+        app.change_to(&ctx, Switch::TestServer);
+        // At once: the new mailbox, empty; the old one is gone and cannot be worked in.
+        assert_eq!(app.mailbox_name(), Some("Test-Server"));
+        assert!(app.mails.is_empty());
+        assert!(app.is_fetching());
+        let mut seen_counting = false;
+        for _ in 0..1000 {
+            app.poll_live(&ctx);
+            if !app.is_fetching() {
+                break;
+            }
+            let (done, total) = app.live.as_ref().unwrap().progress.get();
+            seen_counting |= total == mailstash_connect::BATCH && done > 0 && done < total;
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(seen_counting, "the bar counted the mails");
+        assert_eq!(app.mails.len(), mailstash_connect::BATCH);
+    }
+
+    /// Lets the fetch of the mailbox that was just shown finish.
+    fn wait_for_fetch(app: &mut MailstashApp, ctx: &egui::Context) {
+        for _ in 0..1000 {
+            app.poll_live(ctx);
+            if !app.is_fetching() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the fetch did not finish");
     }
 }

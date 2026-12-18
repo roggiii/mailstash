@@ -1,6 +1,5 @@
 //! The mailbox manager: on the left the mailboxes, on the right the settings of the chosen one.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +9,7 @@ use mailstash_connect::{
     Account, Connector, Keep, MemoryVault, Report, Settings, TestRun, Values, Vault, Verdict, new_id,
 };
 
-use crate::live::{Fetch, fetch};
+use crate::live::SharedConnection;
 use crate::switcher::{Chosen, JOBS_FIRST};
 use crate::*;
 
@@ -36,7 +35,7 @@ type Outcome = Result<Report, String>;
 /// What the thread of the window brings back.
 enum Done {
     Tested(Outcome),
-    Opened(Result<Fetch, String>),
+    Opened(Result<SharedConnection, String>),
 }
 
 /// A test that is running in its own thread.
@@ -209,6 +208,7 @@ impl ConnectionDialog {
             ui.set_min_size(POPUP_SIZE);
             ui.label(question);
             ui.weak("Mails, Tags und Inventar bleiben erhalten.");
+            space_above_buttons(ui);
             ui.horizontal(|ui| {
                 yes = ui.button("Ja, entfernen").clicked();
                 no = ui.button("Abbrechen").clicked();
@@ -485,7 +485,7 @@ impl ConnectionDialog {
             // Fails only when the window was closed in the meantime.
             let done = if open_mailbox {
                 let opened = connector.open(&values, &run, keep.as_ref());
-                Done::Opened(opened.map(|c| fetch(Arc::new(Mutex::new(c)), "Inbox", HashMap::new())))
+                Done::Opened(opened.map(|c| Arc::new(Mutex::new(c)) as SharedConnection))
             } else {
                 Done::Tested(connector.test(&values, &run))
             };
@@ -585,12 +585,12 @@ impl MailstashApp {
                 self.note_test(dialog.connector().name(), &outcome);
                 dialog.outcome = Some(outcome);
             }
-            Some(Done::Opened(opened)) => match opened.and_then(|f| Ok((f.content?, f.connection))) {
-                // The window has done its work.
-                Ok((content, connection)) => {
+            Some(Done::Opened(opened)) => match opened {
+                // The window has done its work: the mailbox is shown at once, the mails come in.
+                Ok(connection) => {
                     self.remember_opened(&dialog.opening);
                     self.switcher.opened(dialog.opening, connection.clone());
-                    self.open_live(connection, content);
+                    self.open_empty(connection, ctx);
                     return;
                 }
                 Err(why) => {
@@ -604,10 +604,7 @@ impl MailstashApp {
             None => {}
         }
         if dialog.silent {
-            // No window: the bar in the status line shows that something is going on.
-            if !self.is_busy() {
-                self.show_busy("Anmelden …");
-            }
+            // No window: the bar in the status line shows how far it is.
             self.connection = Some(dialog);
             return;
         }
@@ -664,6 +661,11 @@ impl MailstashApp {
         let mut dialog = self.new_dialog();
         dialog.start(ctx, true);
         self.connection = Some(dialog);
+    }
+
+    /// Whether the mailbox is being signed in to without a window.
+    pub(crate) fn signing_in_silently(&self) -> bool {
+        self.connection.as_ref().is_some_and(|d| d.silent)
     }
 
     /// Opens the chosen mailbox on its kept sign-in without showing the manager.
@@ -776,7 +778,7 @@ mod tests {
         };
         frame(&mut app);
         assert!(app.connection.is_some(), "still signing in");
-        assert!(app.is_busy(), "the bar runs");
+        assert!(app.signing_in_silently(), "the bar runs");
         assert!(ctx.memory(|m| m.top_modal_layer()).is_none(), "no window is open");
         sender.send(Done::Opened(Err("abgelaufen".into()))).unwrap();
         frame(&mut app);

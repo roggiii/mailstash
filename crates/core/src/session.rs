@@ -25,7 +25,7 @@ mod jobs;
 mod log;
 mod stock;
 mod tags;
-pub use jobs::{Job, Run, Task};
+pub use jobs::{Job, PlannedMove, Run, RunPlan, Task};
 use log::now;
 pub use log::{Action, Level, LineFormat, LogEntry};
 

@@ -23,8 +23,8 @@ impl MailstashApp {
         }
         self.show_connection(ui.ctx());
         self.poll_live(ui.ctx());
+        self.poll_job_run(ui.ctx());
         self.poll_demo(ui.ctx());
-        self.poll_switch(ui.ctx());
         self.do_wanted(ui.ctx());
         if ui.input(|i| i.key_pressed(egui::Key::F9)) && !modal_open(ui.ctx()) {
             self.receive_and_wake(ui.ctx());
@@ -111,7 +111,16 @@ impl MailstashApp {
 
             // What is left: a progress bar like Outlook's while mails are fetched; otherwise nothing.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if let Some(live) = self.live.as_ref().filter(|_| self.is_fetching()) {
+                if let Some(job_run) = &self.job_run {
+                    let (done, total) = job_run.progress.get();
+                    let fraction = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .desired_width(160.0)
+                            .desired_height(12.0),
+                    );
+                    ui.label(format!("{} … {done} von {total}", job_run.text()));
+                } else if let Some(live) = self.live.as_ref().filter(|_| self.is_fetching()) {
                     let (done, total) = live.progress.get();
                     let (fraction, text) = if total == 0 {
                         // The list is not known yet: the bar fills up on its own, never quite.
@@ -128,6 +137,16 @@ impl MailstashApp {
                             .desired_height(12.0),
                     );
                     ui.label(text);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                } else if self.signing_in_silently() {
+                    // Nothing to count while signing in: the bar fills up on its own, never quite.
+                    let fraction = self.busy_fraction().min(0.9);
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .desired_width(160.0)
+                            .desired_height(12.0),
+                    );
+                    ui.label("Anmelden …");
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
                 } else if self.is_busy() {
                     // While the window is busy reading, the bar stands at the start; then it fills up.
@@ -287,7 +306,9 @@ impl MailstashApp {
             let hint = format!("{moves} verschieben, {forwards} weiterleiten (Entwurf) – danach kein Rückgängig");
             // `add_enabled`, unlike a greyed scope, leaves the line free to break.
             let run = |ui: &mut egui::Ui| ribbon_button(ui, "Jobs ausführen", &hint, run_icon);
-            let clicked = ui.add_enabled(moves + forwards > 0, run).clicked();
+            let clicked = ui
+                .add_enabled(moves + forwards > 0 && !self.jobs_running(), run)
+                .clicked();
             if clicked {
                 self.start_jobs();
             }

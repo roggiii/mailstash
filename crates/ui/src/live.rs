@@ -42,6 +42,7 @@ pub(crate) type SharedConnection = Arc<Mutex<Box<dyn Connection>>>;
 
 /// A connection and what was last fetched over it.
 pub(crate) struct Fetch {
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) connection: SharedConnection,
     pub(crate) content: Result<Snapshot, String>,
 }
@@ -61,6 +62,7 @@ pub(crate) struct Live {
 }
 
 /// Fetches `folder` and reads the mails; those in `have` are taken over as they are.
+#[cfg(test)]
 pub(crate) fn fetch(shared: SharedConnection, folder: &str, have: HashMap<String, Mail>) -> Fetch {
     fetch_with(shared, folder, have, Arc::default(), BATCH)
 }
@@ -110,6 +112,7 @@ impl MailstashApp {
         let backend = Box::new(backend);
         // Invented forwarding addresses belong to test data only.
         self.test_addresses = false;
+        self.demo_open = false;
         // The folder column shows the tree of the server, not the own list of the test data.
         self.folder_list.clear();
         self.start_session(backend, &live_dir(&label), &label);
@@ -126,6 +129,17 @@ impl MailstashApp {
             limit: BATCH,
             more,
         });
+    }
+
+    /// Shows the mailbox at once, empty, and fetches its mails into it: the person sees what is
+    /// going on, and can no longer work in the mailbox that was shown before.
+    pub(crate) fn open_empty(&mut self, connection: SharedConnection, ctx: &egui::Context) {
+        let empty = Snapshot {
+            folders: vec!["Inbox".into()],
+            mails: Vec::new(),
+        };
+        self.open_live(connection, empty);
+        self.fetch_live(Some(ctx.clone()));
     }
 
     /// Starts fetching what is new, unless that is already going on.
@@ -174,13 +188,38 @@ impl MailstashApp {
         ask(connection.as_mut())
     }
 
-    /// The folder the mail is in on the server; `None` when it is gone.
-    pub(crate) fn locate(&self, id: &str) -> Result<Option<String>, String> {
-        self.ask_server(|c| c.locate(id))
+    /// What a thread needs to work with the server: the connection and the ids of the mails shown.
+    pub(crate) fn live_parts(&self) -> Option<(SharedConnection, HashSet<String>)> {
+        let live = self.live.as_ref()?;
+        let known = live
+            .shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .mails
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        Some((live.connection.clone(), known))
+    }
+
+    /// Notes in the mails shown that the server has moved the mail.
+    pub(crate) fn mark_moved(&self, id: &str, folder: &str) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let mut content = live.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(mail) = content.mails.iter_mut().find(|m| m.id == id) {
+            mail.folder = folder.into();
+        }
     }
 
     /// Notes that the mail is in `folder`, fetching it when it is not among those shown.
     pub(crate) fn put_mail(&mut self, id: &str, folder: &str) -> Result<(), String> {
+        self.put_mail_with(id, folder, None)
+    }
+
+    /// Like [`Self::put_mail`], with the mail already fetched, when it is not among those shown.
+    pub(crate) fn put_mail_with(&mut self, id: &str, folder: &str, raw: Option<Vec<u8>>) -> Result<(), String> {
         let Some(shared) = self.live.as_ref().map(|live| live.shared.clone()) else {
             return Ok(());
         };
@@ -193,7 +232,11 @@ impl MailstashApp {
         let fetched = if known {
             None
         } else {
-            Some(parse_eml(&self.ask_server(|c| c.mail(id))?, id, folder))
+            let raw = match raw {
+                Some(raw) => raw,
+                None => self.ask_server(|c| c.mail(id))?,
+            };
+            Some(parse_eml(&raw, id, folder))
         };
         let mut content = shared.lock().unwrap_or_else(PoisonError::into_inner);
         if !content.folders.iter().any(|f| f == folder) {
@@ -208,6 +251,10 @@ impl MailstashApp {
 
     /// Shows the mails of `folder`; a server is asked for the newest ones.
     pub(crate) fn work_in(&mut self, folder: String, ctx: &egui::Context) {
+        // While the jobs run the mailbox is not touched.
+        if self.jobs_running() {
+            return;
+        }
         if let Some(live) = &mut self.live {
             live.limit = BATCH;
             // A fetch of the folder that was left is stopped and its result thrown away.
@@ -243,6 +290,9 @@ impl MailstashApp {
 
     /// F9 and the button: a server is asked in the background, any other source reads at once.
     pub(crate) fn receive_and_wake(&mut self, ctx: &egui::Context) {
+        if self.jobs_running() {
+            return;
+        }
         if self.live.is_some() {
             self.fetch_live(Some(ctx.clone()));
         } else {

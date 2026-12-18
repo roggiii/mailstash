@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use crate::job_run::Located;
 use crate::*;
 
 /// A mail that is not where it was.
@@ -33,46 +34,43 @@ enum Choice {
 }
 
 impl MailstashApp {
-    /// Looks up on the server where the mails of the waiting jobs are. `true` when the jobs may
-    /// run; otherwise there is a question or a message on the screen.
-    pub(crate) fn mails_are_in_place(&mut self) -> bool {
-        if self.live.is_none() {
-            return true;
+    /// Takes over where the server says the mails of the waiting jobs are. `true` when the jobs
+    /// may run; otherwise there is a question on the screen.
+    pub(crate) fn check_located(&mut self, located: Vec<Located>) -> Result<bool, String> {
+        let open = self.open_from(located);
+        self.moved.allowed.clear();
+        let open = open?;
+        for mail in &open {
+            let place = mail.found.as_deref().map_or("gelöscht", folder_label);
+            let text = format!("{}: nicht verschoben, liegt inzwischen: {place}", mail.subject);
+            self.session
+                .report(Level::Warning, text, Some((&mail.mail_id, &mail.subject)));
         }
-        match self.look_up_jobs() {
-            Ok(open) => {
-                for mail in &open {
-                    let place = mail.found.as_deref().map_or("gelöscht", folder_label);
-                    let text = format!("{}: nicht verschoben, liegt inzwischen: {place}", mail.subject);
-                    self.session
-                        .report(Level::Warning, text, Some((&mail.mail_id, &mail.subject)));
-                }
-                self.moved.open = open;
-                self.moved.open.is_empty()
-            }
-            Err(why) => {
-                self.fail(Level::Error, format!("Jobs nicht ausgeführt: {why}"));
-                false
-            }
-        }
+        self.moved.open = open;
+        Ok(self.moved.open.is_empty())
     }
 
     /// The moves whose mail is not where expected. Mails that are still there but no longer among
-    /// those shown are fetched, so their jobs can run.
-    fn look_up_jobs(&mut self) -> Result<Vec<Elsewhere>, String> {
+    /// those shown are taken over from the look-up, so their jobs can run.
+    fn open_from(&mut self, located: Vec<Located>) -> Result<Vec<Elsewhere>, String> {
         let mut open = Vec::new();
+        let mut places: HashMap<String, Located> = located.into_iter().map(|l| (l.mail_id.clone(), l)).collect();
         for job in self.session.jobs() {
-            let found = self.locate(&job.mail_id)?;
+            let Some(looked) = places.get_mut(&job.mail_id) else {
+                continue;
+            };
+            let found = looked.found.clone();
+            let mime = looked.mime.take();
             let Task::Move { from, to } = &job.task else {
                 // A forward needs the mail itself, wherever it is.
                 if let Some(folder) = &found {
-                    self.put_mail(&job.mail_id, folder)?;
+                    self.put_mail_with(&job.mail_id, folder, mime)?;
                 }
                 continue;
             };
             let expected = self.moved.allowed.get(&job.mail_id).unwrap_or(from);
             match &found {
-                Some(folder) if folder == expected => self.put_mail(&job.mail_id, folder)?,
+                Some(folder) if folder == expected => self.put_mail_with(&job.mail_id, folder, mime)?,
                 _ => open.push(Elsewhere {
                     mail_id: job.mail_id.clone(),
                     subject: job.subject.clone(),
@@ -127,10 +125,11 @@ impl MailstashApp {
         }
         if self.session.jobs().is_empty() {
             self.message = "Keine Jobs mehr offen".into();
+            self.moved.allowed.clear();
         } else {
+            // The run looks the mails up in the background; the answers count until it has.
             self.run_jobs();
         }
-        self.moved.allowed.clear();
     }
 
     /// The job goes; the list shows the mail where it is now.
@@ -242,6 +241,7 @@ mod tests {
         app.session.act(&mail, Action::MoveTo("Ablage".into())).unwrap();
         app.session.confirm_production();
         app.run_jobs();
+        app.wait_for_jobs();
         (app, moves)
     }
 
@@ -251,6 +251,7 @@ mod tests {
         assert_eq!(app.moved.open.len(), 1);
         assert!(moves.lock().unwrap().is_empty());
         app.decide(0, Choice::MoveAnyway);
+        app.wait_for_jobs();
         assert_eq!(*moves.lock().unwrap(), ["a Ablage"]);
         assert!(app.session.jobs().is_empty());
     }
@@ -303,9 +304,11 @@ mod tests {
         other.move_mail(&mail.id, elsewhere).unwrap();
         app.session.confirm_production();
         app.run_jobs();
+        app.wait_for_jobs();
         let asked = app.moved.open.len();
         if asked == 1 {
             app.decide(0, choice);
+            app.wait_for_jobs();
         }
         // Asked over a connection of its own: what Microsoft says, not what the program believes.
         let end = other.locate(&mail.id);
@@ -329,6 +332,7 @@ mod tests {
     fn leaving_it_there_removes_the_job() {
         let (mut app, moves) = planned();
         app.decide(0, Choice::Leave);
+        app.wait_for_jobs();
         assert!(moves.lock().unwrap().is_empty());
         assert!(app.session.jobs().is_empty());
     }

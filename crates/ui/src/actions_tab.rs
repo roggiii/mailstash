@@ -214,6 +214,7 @@ impl MailstashApp {
             ui.label(format!(
                 "Aktion \"{name}\" löschen? Die Marke verschwindet von allen Mails."
             ));
+            space_above_buttons(ui);
             ui.horizontal(|ui| {
                 yes = ui.button("Ja, löschen").clicked();
                 no = ui.button("Abbrechen").clicked();

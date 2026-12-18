@@ -60,6 +60,14 @@ fn an_action_is_added_changed_and_deleted_through_the_window() {
     h.run();
     h.run();
     assert_eq!(h.state().session.actions.len(), 3, "asked first");
+    // The buttons stand at the bottom of the popup, not right under the question.
+    let question = h.get_by_label_contains("löschen? Die Marke").rect();
+    let button = h.get_by_label("Ja, löschen").rect();
+    assert!(
+        button.top() - question.bottom() > 60.0,
+        "{} px between",
+        button.top() - question.bottom()
+    );
     h.get_by_label("Ja, löschen").click();
     h.run();
     assert_eq!(h.state().session.actions.len(), 2);

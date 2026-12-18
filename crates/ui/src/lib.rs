@@ -23,6 +23,7 @@ mod folders;
 mod help_page;
 mod inventory_tab;
 mod inventory_versions;
+mod job_run;
 mod jobs_tab;
 mod live;
 mod log_tab;
@@ -104,6 +105,13 @@ const DESCRIPTION_MAX_WIDTH: f32 = 420.0;
 const MAIL_LIST_WIDTH: f32 = 370.0;
 /// The least size of a question popup: they do not shrink to their text.
 pub(crate) const POPUP_SIZE: egui::Vec2 = egui::vec2(480.0, 170.0);
+
+/// In a question popup: leaves the room that pushes the row of buttons down to the bottom edge.
+pub(crate) fn space_above_buttons(ui: &mut egui::Ui) {
+    const BUTTON_ROW: f32 = 30.0;
+    let used = ui.cursor().top() - ui.min_rect().top();
+    ui.add_space((POPUP_SIZE.y - used - BUTTON_ROW).max(8.0));
+}
 
 /// The width of the draggable grip between the mail preview and the inventory column.
 const COLUMN_GRIP: f32 = 8.0;
@@ -198,6 +206,8 @@ pub struct MailstashApp {
     pub rows_in_view: std::ops::Range<usize>,
     /// The selected row the list was last scrolled to.
     followed: usize,
+    /// The jobs that are being run in the background on a server mailbox.
+    pub(crate) job_run: Option<job_run::JobRun>,
     /// The mail the pointer is on in the warning; its row is lit.
     pub hovered_unfiled: Option<String>,
     /// Mails whose rows are tinted red to point them out, and since when (`None` until the
@@ -227,6 +237,8 @@ pub struct MailstashApp {
     /// The demo mailbox is to be read: counts the frames since it was asked for, so that the
     /// status line shows the progress bar before the window is busy reading.
     demo_loading: u8,
+    /// The test mails of the demo mailbox are what is shown.
+    pub(crate) demo_open: bool,
     /// When the progress bar was asked for; it stays for `BUSY_TIME`, so that a short load is seen.
     busy_since: Option<std::time::Instant>,
     /// What the bar says while only `busy_until` keeps it.
@@ -286,6 +298,7 @@ impl Default for MailstashApp {
             scroll_to: None,
             rows_in_view: 0..0,
             followed: 0,
+            job_run: None,
             hovered_unfiled: None,
             test_addresses: false,
             action_dialog: None,
@@ -294,6 +307,7 @@ impl Default for MailstashApp {
             switcher: Switcher::default(),
             reopen: false,
             demo_loading: 0,
+            demo_open: false,
             busy_since: None,
             busy_text: "",
             vault: Arc::new(mailstash_connect::MemoryVault::default()),
@@ -433,6 +447,7 @@ impl MailstashApp {
                 self.live = None;
                 self.read_folders_file();
                 self.start_session(backend, "", &path.display().to_string());
+                self.demo_open = true;
                 self.message = "Demo-Postfach geladen".into();
                 self.report_file_problems();
             }
@@ -520,6 +535,7 @@ impl MailstashApp {
         self.session.actions = actions;
         self.add_listed_folders();
         self.folder = "Inbox".into();
+        self.demo_open = true;
         self.message = "Demo-Postfach geladen".into();
         self.analysis_cache = None;
         self.selected = 0;

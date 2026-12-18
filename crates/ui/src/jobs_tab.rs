@@ -27,36 +27,14 @@ impl MailstashApp {
     }
 
     pub(crate) fn run_jobs(&mut self) {
-        if !self.mails_are_in_place() {
+        // A server is asked in the background, the window stays usable.
+        if self.live.is_some() {
+            self.start_job_run();
             return;
         }
         let selected = self.mails.get(self.selected).map(|m| m.id.clone());
         match self.session.run_jobs() {
-            Ok(run) => {
-                let mut note = format!(
-                    "Jobs ausgeführt: {} verschoben, {} Entwurf/Entwürfe in \"{OUTBOX}\" (nicht gesendet)",
-                    run.moved, run.drafts
-                );
-                if run.moved > 0 && !self.session.backend().keeps_moves() {
-                    note.push_str(" – die PST-Datei bleibt unverändert");
-                }
-                self.session.event(note.clone(), None);
-                // The list as it stands with this run is kept as a version of its own.
-                if self.save_inventory_pdf().is_some() {
-                    note.push_str(" · Inventar als PDF gespeichert");
-                }
-                if run.problems.is_empty() {
-                    self.message = note;
-                } else {
-                    let problems = run.problems.join("; ");
-                    self.fail(Level::Error, format!("{note} – nicht erledigt: {problems}"));
-                }
-                self.analysis_cache = None;
-                self.reload();
-                if let Some(index) = self.mails.iter().position(|m| Some(&m.id) == selected.as_ref()) {
-                    self.selected = index;
-                }
-            }
+            Ok(run) => self.report_run(run, selected),
             Err(err) => self.fail(Level::Error, err.to_string()),
         }
     }
@@ -189,6 +167,7 @@ impl MailstashApp {
             ui.label(format!(
                 "{moves} Mail(s) wirklich verschieben und {forwards} Weiterleitung(en) vorbereiten?"
             ));
+            space_above_buttons(ui);
             ui.horizontal(|ui| {
                 if ui.button("Ja, ausführen").clicked() {
                     self.confirm_run = false;

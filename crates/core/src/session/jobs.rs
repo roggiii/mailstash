@@ -31,6 +31,22 @@ impl Job {
     }
 }
 
+/// A move that [`Session::begin_run`] listed to be made.
+#[derive(Clone, Debug)]
+pub struct PlannedMove {
+    pub mail_id: String,
+    pub subject: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// The start of a run: what the forwards did already, and the moves still to make.
+#[derive(Debug, Default)]
+pub struct RunPlan {
+    pub run: Run,
+    pub moves: Vec<PlannedMove>,
+}
+
 /// What one run of the jobs did.
 #[derive(Debug, Default)]
 pub struct Run {
@@ -165,6 +181,22 @@ impl Session {
     /// once something is done, nothing before it can be undone. A job that fails is reported and
     /// stays waiting.
     pub fn run_jobs(&mut self) -> Result<Run, SessionError> {
+        let mut plan = self.begin_run()?;
+        for planned in std::mem::take(&mut plan.moves) {
+            let result = self
+                .backend
+                .move_mail(&planned.mail_id, &planned.to)
+                .map_err(|e| e.to_string());
+            self.finish_move(&planned, result, &mut plan.run);
+        }
+        self.end_run(&plan.run);
+        Ok(plan.run)
+    }
+
+    /// The first part of a run: writes the drafts of the forwards, which is quick and local, and
+    /// lists the moves, which are not made yet. They can be made elsewhere, for instance in the
+    /// background, one by one with [`Self::finish_move`].
+    pub fn begin_run(&mut self) -> Result<RunPlan, SessionError> {
         if self.backend.is_production() && !self.production_confirmed {
             return Err(SessionError::ProductionNotConfirmed);
         }
@@ -192,6 +224,7 @@ impl Session {
                 run.problems.push(format!("{}: {}", job.subject, entry.note));
             }
         }
+        let mut moves = Vec::new();
         for job in &jobs {
             let Task::Move { to, .. } = &job.task else {
                 continue;
@@ -200,31 +233,52 @@ impl Session {
                 run.problems.push(format!("{}: nicht in dieser Quelle", job.subject));
                 continue;
             };
-            let Some((planned, _)) = self.planned_move(&job.mail_id) else {
-                continue;
-            };
-            let planned = planned.clone();
-            if let Err(err) = self.backend.move_mail(&job.mail_id, to) {
-                let problem = format!("{}: {err}", job.subject);
-                self.report(Level::Error, problem.clone(), Some((&job.mail_id, &job.subject)));
-                run.problems.push(problem);
+            if self.planned_move(&job.mail_id).is_none() {
                 continue;
             }
-            let entry = LogEntry {
-                unix_time: now(),
-                folder_before: mail.folder.clone(),
-                applied: true,
-                note: format!("nach {to} verschoben"),
-                level: Level::Info,
-                ..planned
-            };
-            self.record(entry);
-            run.moved += 1;
+            moves.push(PlannedMove {
+                mail_id: job.mail_id.clone(),
+                subject: job.subject.clone(),
+                from: mail.folder.clone(),
+                to: to.clone(),
+            });
         }
+        Ok(RunPlan { run, moves })
+    }
+
+    /// Notes how one move of [`Self::begin_run`] went: a good one is written to the log, a bad one
+    /// is reported and its job stays waiting.
+    pub fn finish_move(&mut self, planned: &PlannedMove, result: Result<(), String>, run: &mut Run) {
+        if let Err(err) = result {
+            let problem = format!("{}: {err}", planned.subject);
+            self.report(
+                Level::Error,
+                problem.clone(),
+                Some((&planned.mail_id, &planned.subject)),
+            );
+            run.problems.push(problem);
+            return;
+        }
+        let Some((last, _)) = self.planned_move(&planned.mail_id) else {
+            return;
+        };
+        let entry = LogEntry {
+            unix_time: now(),
+            folder_before: planned.from.clone(),
+            applied: true,
+            note: format!("nach {} verschoben", planned.to),
+            level: Level::Info,
+            ..last.clone()
+        };
+        self.record(entry);
+        run.moved += 1;
+    }
+
+    /// The end of a run: what was done cannot be taken back.
+    pub fn end_run(&mut self, run: &Run) {
         if run.moved + run.drafts > 0 {
             self.forget_steps();
         }
-        Ok(run)
     }
 
     /// Throws away everything that is waiting: the moves chosen are taken back and the actions that
