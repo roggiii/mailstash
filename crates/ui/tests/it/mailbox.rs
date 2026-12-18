@@ -1,11 +1,12 @@
 use super::*;
 
 #[test]
-fn the_demo_mailbox_is_marked_as_test() {
+fn the_demo_mailbox_is_not_productive_and_a_debug_build_says_so() {
     let h = harness();
     assert!(!h.state().session.backend().is_production());
     assert_eq!(h.state().mails.len(), 4);
-    h.get_by_label_contains(" Test ");
+    h.get_by_label_contains("DEBUG");
+    assert!(h.query_by_label_contains(" Test ").is_none());
 }
 
 #[test]

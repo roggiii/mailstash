@@ -18,6 +18,8 @@ use std::collections::BTreeMap;
 
 mod actions_tab;
 mod connection;
+#[cfg(debug_assertions)]
+mod debug_menu;
 mod fake_server;
 mod folders;
 mod help_page;
@@ -39,6 +41,7 @@ mod shell;
 mod style;
 mod switcher;
 mod text;
+mod update_popup;
 mod widgets;
 use actions_tab::*;
 use connection::ConnectionDialog;
@@ -52,6 +55,7 @@ use moved::Moved;
 use style::*;
 use switcher::Switcher;
 use text::*;
+use update_popup::UpdatePopup;
 use widgets::*;
 
 /// Key under which eframe stores the persisted [`State`].
@@ -129,7 +133,7 @@ const NARROW_FOLDER_WIDTH: f32 = 130.0;
 /// draft to it can never arrive anywhere.
 const TEST_ADDRESS: &str = "test@example.invalid";
 
-/// The menus of the menu bar keep one width, whatever is in them.
+/// The menus of the menu bar and their submenus keep one width, whatever is in them (UI-design.md).
 const MENU_WIDTH: f32 = 380.0;
 /// Room for the update part of "Einstellungen", so that the menu keeps its size while the state of
 /// the update changes.
@@ -153,6 +157,8 @@ fn modal_open(ctx: &egui::Context) -> bool {
 pub struct MailstashApp {
     pub state: State,
     pub updater: Updater,
+    /// The window that offers a new version.
+    update_popup: UpdatePopup,
     pub session: Session,
     pub folder: String,
     pub mails: Vec<Mail>,
@@ -242,6 +248,8 @@ pub struct MailstashApp {
     /// The demo mailbox is to be read: counts the frames since it was asked for, so that the
     /// status line shows the progress bar before the window is busy reading.
     demo_loading: u8,
+    /// Started with `--simulate_mails`: the invented mailboxes are offered in a release build too.
+    simulating: bool,
     /// The test mails of the demo mailbox are what is shown.
     /// The program draws its own title bar, the window has none of Windows.
     pub(crate) own_title_bar: bool,
@@ -252,8 +260,6 @@ pub struct MailstashApp {
     busy_text: &'static str,
     /// Where sign-ins are kept: the store of the system, in tests only the memory.
     vault: Arc<dyn mailstash_connect::Vault>,
-    /// Started on invented mails; the menu then offers to load them again.
-    simulating: bool,
     /// The server mailbox while it is open.
     live: Option<Live>,
     /// Where the connection is saved (none in tests).
@@ -269,6 +275,7 @@ impl Default for MailstashApp {
         let mut app = Self {
             state: State::default(),
             updater: Updater::disabled(),
+            update_popup: UpdatePopup::default(),
             session: Session::new(Box::new(demo_backend())),
             folder: "Inbox".into(),
             mails: Vec::new(),
@@ -316,6 +323,7 @@ impl Default for MailstashApp {
             switcher: Switcher::default(),
             reopen: false,
             demo_loading: 0,
+            simulating: false,
             own_title_bar: true,
             demo_open: false,
             busy_since: None,
@@ -323,7 +331,6 @@ impl Default for MailstashApp {
             vault: Arc::new(mailstash_connect::MemoryVault::default()),
             connection_path: None,
             live: None,
-            simulating: false,
             edit_before: None,
             layout_path: None,
             textures: HashMap::new(),
@@ -526,7 +533,7 @@ impl MailstashApp {
     }
 
     /// The demo mailbox, a folder of `.eml` files to which own mails can be added; actions
-    /// stay. Offered by debug builds and with `--simulate_mails`.
+    /// stay. Used by debug builds (also from their debug menu) and by `--simulate_mails`.
     fn load_demo(&mut self) {
         if let Err(err) = create_demo_folder(&self.demo_dir) {
             self.fail(Level::Error, format!("Demo-Ordner nicht angelegt: {err}"));

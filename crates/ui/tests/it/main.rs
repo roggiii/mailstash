@@ -11,6 +11,7 @@ mod mailbox;
 mod mcp;
 mod menus;
 mod pdf;
+mod update;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;

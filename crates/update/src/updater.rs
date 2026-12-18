@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use semver::Version;
 
-use crate::http::Http;
+use crate::http::{Http, Progress};
 use crate::release::{self, Platform, Release};
 use crate::{Error, apply, verify};
 
@@ -51,6 +51,10 @@ pub enum Status {
     /// Downloading and verifying the payload.
     Downloading {
         version: String,
+        /// Bytes of the payload that have arrived.
+        done: u64,
+        /// The payload's size, once the server has said it.
+        total: Option<u64>,
     },
     /// Downloaded and verified; installing replaces the program.
     Ready {
@@ -71,6 +75,7 @@ struct Verified {
 
 enum Message {
     Checked(Result<Option<Release>, Error>),
+    Progress(u64, Option<u64>),
     Downloaded(Result<Verified, Error>),
 }
 
@@ -83,7 +88,13 @@ pub fn check(http: &dyn Http, config: &Config) -> Result<Option<Release>, Error>
 
 /// Downloads `release`'s payload for `platform`, verifies its signature and unpacks it.
 /// Nothing but memory is touched.
-fn download(http: &dyn Http, config: &Config, release: &Release, platform: Platform) -> Result<Verified, Error> {
+fn download(
+    http: &dyn Http,
+    config: &Config,
+    release: &Release,
+    platform: Platform,
+    progress: &mut Progress<'_>,
+) -> Result<Verified, Error> {
     let (payload, signature) = release::pick(release, config.app_id, platform).ok_or_else(|| {
         Error::Invalid(format!(
             "version {} has no signed update for this system",
@@ -91,7 +102,7 @@ fn download(http: &dyn Http, config: &Config, release: &Release, platform: Platf
         ))
     })?;
     let signature = http.get(&signature.url, MAX_SIGNATURE)?;
-    let data = http.get(&payload.url, MAX_PAYLOAD)?;
+    let data = http.get_with_progress(&payload.url, MAX_PAYLOAD, progress)?;
     verify::verify(&payload.name, &data, &signature, &config.public_key)?;
     Ok(Verified {
         version: release.version.clone(),
@@ -182,17 +193,20 @@ impl Updater {
     }
 
     /// Downloads and verifies the offered update in the background; with `then_install`, installs
-    /// it as soon as it is verified (the call for a one-click update).
+    /// it as soon as it is verified (the call for a one-click update). Can be called again after a
+    /// failed download or installation.
     pub fn download(&mut self, then_install: bool) {
         let (Some(release), Some(platform)) = (self.found.clone(), self.platform) else {
             return;
         };
-        if !matches!(self.status, Status::Available { .. }) {
+        if !matches!(self.status, Status::Available { .. } | Status::Failed(_)) {
             return;
         }
         self.install_when_ready = then_install;
         self.status = Status::Downloading {
             version: release.version.to_string(),
+            done: 0,
+            total: None,
         };
         let (http, config, tx, wake) = (
             self.http.clone(),
@@ -201,14 +215,19 @@ impl Updater {
             self.wake.clone(),
         );
         std::thread::spawn(move || {
-            let _ = tx.send(Message::Downloaded(download(
-                http.as_ref(),
-                &config,
-                &release,
-                platform,
-            )));
+            let mut progress = |done, total| {
+                let _ = tx.send(Message::Progress(done, total));
+                wake();
+            };
+            let result = download(http.as_ref(), &config, &release, platform, &mut progress);
+            let _ = tx.send(Message::Downloaded(result));
             wake();
         });
+    }
+
+    /// The running download is still finished, but no longer installed by itself.
+    pub fn postpone_install(&mut self) {
+        self.install_when_ready = false;
     }
 
     /// Takes in what the worker threads have finished. Call once per frame.
@@ -224,6 +243,11 @@ impl Updater {
                 }
                 Message::Checked(Ok(None)) => self.status = Status::UpToDate,
                 Message::Checked(Err(e)) => self.status = Status::Failed(e.to_string()),
+                Message::Progress(now, size) => {
+                    if let Status::Downloading { done, total, .. } = &mut self.status {
+                        (*done, *total) = (now, size);
+                    }
+                }
                 Message::Downloaded(Ok(verified)) => {
                     self.status = Status::Ready {
                         version: verified.version.to_string(),
@@ -335,7 +359,7 @@ mod tests {
     #[test]
     fn a_newer_signed_release_is_found_downloaded_and_unpacked() {
         let (http, release) = github(&key(), b"new program");
-        let verified = download(&http, &config("1.0.0"), &release, WIN).unwrap();
+        let verified = download(&http, &config("1.0.0"), &release, WIN, &mut |_, _| {}).unwrap();
         assert_eq!(verified.program, b"new program");
         assert!(verified.version > Version::parse("1.0.0").unwrap());
     }
@@ -352,7 +376,7 @@ mod tests {
         let attacker = SigningKey::from_bytes(&[9; 32]);
         let (http, release) = github(&attacker, b"malware");
         assert!(matches!(
-            download(&http, &config("1.0.0"), &release, WIN),
+            download(&http, &config("1.0.0"), &release, WIN, &mut |_, _| {}),
             Err(Error::BadSignature)
         ));
     }
@@ -369,7 +393,7 @@ mod tests {
             .clone();
         http.0.insert(payload_url, gz(b"evil"));
         assert!(matches!(
-            download(&http, &config("1.0.0"), &release, WIN),
+            download(&http, &config("1.0.0"), &release, WIN, &mut |_, _| {}),
             Err(Error::BadSignature)
         ));
     }
@@ -379,7 +403,7 @@ mod tests {
         let (mut http, mut release) = github(&key(), b"x");
         release.assets.retain(|a| !a.name.ends_with(".sig"));
         http.0.retain(|url, _| !url.ends_with(".sig"));
-        assert!(download(&http, &config("1.0.0"), &release, WIN).is_err());
+        assert!(download(&http, &config("1.0.0"), &release, WIN, &mut |_, _| {}).is_err());
     }
 
     #[test]

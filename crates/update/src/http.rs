@@ -1,11 +1,23 @@
 //! The only network code: HTTPS GETs to GitHub, with every hop checked against an allow-list.
 
+use std::io::Read;
+
 use crate::Error;
+
+/// Told how many bytes have arrived, and how many there are when the server says so.
+pub type Progress<'a> = dyn FnMut(u64, Option<u64>) + 'a;
 
 /// Fetches a URL. A trait so tests run without a network.
 pub trait Http: Send + Sync {
     /// The body at `url`, at most `max_bytes` long.
     fn get(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, Error>;
+
+    /// Like [`Http::get`], reporting how far the download is. By default only the end is reported.
+    fn get_with_progress(&self, url: &str, max_bytes: u64, progress: &mut Progress<'_>) -> Result<Vec<u8>, Error> {
+        let data = self.get(url, max_bytes)?;
+        progress(data.len() as u64, Some(data.len() as u64));
+        Ok(data)
+    }
 }
 
 /// Whether the updater may fetch `url` for `repo` (`owner/name`): HTTPS only, no credentials or
@@ -58,6 +70,10 @@ impl UreqHttp {
 
 impl Http for UreqHttp {
     fn get(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, Error> {
+        self.get_with_progress(url, max_bytes, &mut |_, _| {})
+    }
+
+    fn get_with_progress(&self, url: &str, max_bytes: u64, progress: &mut Progress<'_>) -> Result<Vec<u8>, Error> {
         let mut url = url.to_owned();
         for _ in 0..5 {
             if !allowed(&url, self.repo) {
@@ -83,12 +99,29 @@ impl Http for UreqHttp {
             if status != 200 {
                 return Err(Error::Network(format!("HTTP {status}")));
             }
-            return response
-                .into_body()
-                .with_config()
-                .limit(max_bytes)
-                .read_to_vec()
-                .map_err(|e| Error::Network(e.to_string()));
+            let body = response.into_body();
+            let total = body.content_length();
+            let mut reader = body.into_with_config().limit(max_bytes).reader();
+            let mut data = Vec::new();
+            let mut chunk = vec![0; 64 * 1024];
+            let mut reported = 0;
+            loop {
+                let read = reader.read(&mut chunk).map_err(|e| Error::Network(e.to_string()))?;
+                if read == 0 {
+                    return Ok(data);
+                }
+                data.extend_from_slice(&chunk[..read]);
+                // Once per percent is enough: every report makes the window redraw.
+                let done = data.len() as u64;
+                let step = match total {
+                    Some(total) if total > 0 => done.saturating_mul(100) / total,
+                    _ => done / (256 * 1024),
+                };
+                if step != reported {
+                    reported = step;
+                    progress(done, total);
+                }
+            }
         }
         Err(Error::Network("too many redirects".into()))
     }

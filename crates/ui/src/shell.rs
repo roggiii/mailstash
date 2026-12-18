@@ -22,6 +22,7 @@ impl MailstashApp {
             self.reopen_last(ui.ctx());
         }
         self.show_connection(ui.ctx());
+        self.show_update_popup(ui.ctx());
         self.poll_live(ui.ctx());
         self.poll_job_run(ui.ctx());
         self.poll_demo(ui.ctx());
@@ -166,33 +167,28 @@ impl MailstashApp {
         });
     }
 
-    /// The version at the very right; a waiting update takes its place.
+    /// The version at the very right; a waiting update takes its place and opens its window.
     pub(crate) fn show_footer_version(&mut self, ui: &mut egui::Ui) {
-        match self.updater.poll().clone() {
-            Status::Available { version, .. } => {
-                if ui.small_button(format!("Update auf {version}")).clicked() {
-                    self.updater.download(true);
+        let label = match self.updater.poll() {
+            Status::Available { version, .. } => Some(format!("Update auf {version}")),
+            Status::Downloading { version, .. } => Some(format!("Lädt {version}…")),
+            Status::Ready { version } => Some(format!("Neu starten für {version}")),
+            _ => None,
+        };
+        match label {
+            Some(label) => {
+                if ui.small_button(label).clicked() {
+                    self.update_popup.reopen();
                 }
             }
-            Status::Downloading { version } => {
-                ui.weak(format!("Lädt {version}…"));
-            }
-            Status::Ready { version } => {
-                if ui.small_button(format!("Neu starten für {version}")).clicked() {
-                    self.updater.install_and_restart();
-                }
-            }
-            _ => {
+            None => {
                 ui.weak(format!("v{}", mailstash_core::version()));
             }
-        }
-        if matches!(self.updater.status(), Status::Restarting) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
     /// The menu bar at the very top. "Datei" holds what is done to the whole program: opening a
-    /// source, the demo mailbox, the export and quitting; "Einstellungen" is a menu of its own.
+    /// source, the export and quitting; "Einstellungen" is a menu of its own.
     pub(crate) fn show_menu_bar(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Datei", |ui| {
@@ -240,15 +236,19 @@ impl MailstashApp {
                     ui.close();
                 }
                 ui.separator();
+                #[cfg(debug_assertions)]
+                {
+                    self.show_debug_menu(ui);
+                    ui.separator();
+                }
                 ui.scope(|ui| {
                     ui.set_min_height(UPDATES_HEIGHT);
                     self.show_updates(ui, commands);
                 });
             });
-            // What protects the mailbox stays in sight: test or production, and the live switch.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.show_mode(ui);
-            });
+            if cfg!(debug_assertions) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), show_debug_sign);
+            }
         });
     }
 
@@ -273,21 +273,6 @@ impl MailstashApp {
                 ui.ctx().copy_text(server.connect_command());
             }
         });
-    }
-
-    /// Test or production. Laid out from the right.
-    pub(crate) fn show_mode(&mut self, ui: &mut egui::Ui) {
-        let (text, color) = if self.session.backend().is_production() {
-            (" PRODUKTIV ", egui::Color32::RED)
-        } else {
-            (" Test ", egui::Color32::from_rgb(30, 120, 60))
-        };
-        ui.label(
-            egui::RichText::new(text)
-                .color(egui::Color32::WHITE)
-                .background_color(color),
-        )
-        .on_hover_text(self.session.backend().label());
     }
 
     /// The ribbon with the large buttons.
@@ -339,6 +324,7 @@ impl MailstashApp {
         ui.horizontal(|ui| match &status {
             Status::Unavailable(_) | Status::UpToDate | Status::Idle | Status::Failed(_) => {
                 if !matches!(status, Status::Unavailable(_)) && ui.button("Check for updates").clicked() {
+                    self.update_popup.reopen();
                     self.updater.check();
                 }
             }
@@ -347,11 +333,12 @@ impl MailstashApp {
                 ui.label("Checking for updates…");
             }
             Status::Available { version, .. } => {
-                if ui.button(format!("Update to {version} and restart")).clicked() {
-                    self.updater.download(true);
+                if ui.button(format!("Update to {version}…")).clicked() {
+                    self.update_popup.reopen();
+                    ui.close();
                 }
             }
-            Status::Downloading { version } => {
+            Status::Downloading { version, .. } => {
                 ui.spinner();
                 ui.label(format!("Downloading {version}…"));
             }
@@ -634,4 +621,14 @@ fn show_repository_link(ui: &mut egui::Ui) {
     if response.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(REPOSITORY));
     }
+}
+
+/// Says in large letters that this is a debug build.
+fn show_debug_sign(ui: &mut egui::Ui) {
+    let text = egui::RichText::new(" DEBUG ")
+        .size(22.0)
+        .strong()
+        .color(egui::Color32::WHITE)
+        .background_color(ORANGE);
+    ui.label(text);
 }

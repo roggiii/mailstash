@@ -35,6 +35,18 @@ fn the_einstellungen_menu_opens_on_its_own_with_theme_and_updates() {
 }
 
 #[test]
+fn a_submenu_is_as_wide_as_its_menu() {
+    let mut h = harness();
+    h.run();
+    h.get_by_label("Einstellungen").click();
+    h.run();
+    h.get_by_label_contains("Debug").click();
+    h.run();
+    let width = h.get_by_label("Update simulieren").rect().width();
+    assert!((width - 380.0).abs() < 1.0, "Update simulieren: {width}");
+}
+
+#[test]
 fn the_datei_menu_has_a_fixed_width() {
     let mut h = harness();
     h.run();
@@ -48,7 +60,7 @@ fn the_datei_menu_has_a_fixed_width() {
 }
 
 #[test]
-fn the_demo_mailbox_can_be_loaded_from_the_datei_menu() {
+fn the_demo_mailbox_can_be_loaded_from_the_mailbox_dropdown() {
     let mut h = harness();
     let temp = tempfile::tempdir().expect("temp folder");
     h.state_mut().demo_dir = temp.path().join("demo");
