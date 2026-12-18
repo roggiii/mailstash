@@ -86,6 +86,8 @@ const ORANGE: egui::Color32 = egui::Color32::from_rgb(205, 120, 10);
 
 /// Room kept below the page body for the status line, the settings and the version.
 const FOOTER_HEIGHT: f32 = 40.0;
+/// How long the progress bar is shown at least.
+const BUSY_TIME: std::time::Duration = std::time::Duration::from_millis(800);
 /// Height of the status line at the bottom. Fixed, so that nothing moves when a message comes or goes.
 const FOOTER_LINE: f32 = 22.0;
 /// What the keyboard sign in the status line shows.
@@ -212,6 +214,13 @@ pub struct MailstashApp {
     switcher: Switcher,
     /// The mailbox of last time is still to be opened.
     reopen: bool,
+    /// The demo mailbox is to be read: counts the frames since it was asked for, so that the
+    /// status line shows the progress bar before the window is busy reading.
+    demo_loading: u8,
+    /// When the progress bar was asked for; it stays for `BUSY_TIME`, so that a short load is seen.
+    busy_since: Option<std::time::Instant>,
+    /// What the bar says while only `busy_until` keeps it.
+    busy_text: &'static str,
     /// Where sign-ins are kept: the store of the system, in tests only the memory.
     vault: Arc<dyn mailstash_connect::Vault>,
     /// Started on invented mails; the menu then offers to load them again.
@@ -271,6 +280,9 @@ impl Default for MailstashApp {
             connection: None,
             switcher: Switcher::default(),
             reopen: false,
+            demo_loading: 0,
+            busy_since: None,
+            busy_text: "",
             vault: Arc::new(mailstash_connect::MemoryVault::default()),
             connection_path: None,
             live: None,
@@ -331,7 +343,7 @@ impl MailstashApp {
         // Once a mailbox is set up, the test mails stay away: the program starts empty instead.
         let set_up = std::path::Path::new(CONNECTION_FILE).exists();
         if cfg!(debug_assertions) && !set_up {
-            app.load_demo();
+            app.load_demo_later();
         }
         if set_up {
             app.session = Session::new(Box::new(MockBackend::new(&["Inbox"], Vec::new())));
@@ -347,6 +359,45 @@ impl MailstashApp {
         self.reopen = false;
         self.use_test_address();
         self.load_folders(std::path::Path::new(FOLDERS_FILE), true);
+        self.load_demo_later();
+    }
+
+    /// Reads the demo mailbox in a moment: the next frames show the progress bar first.
+    pub(crate) fn load_demo_later(&mut self) {
+        self.demo_loading = 1;
+        self.show_busy("Lade Testmails …");
+    }
+
+    /// Makes the status line show the bar for a moment, however short the work is.
+    pub(crate) fn show_busy(&mut self, text: &'static str) {
+        self.busy_since = Some(std::time::Instant::now());
+        self.busy_text = text;
+    }
+
+    /// Whether the bar is still to be shown for the sake of the person's feedback.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.demo_loading > 0 || self.busy_fraction() < 1.0
+    }
+
+    /// How full the bar is when it has nothing to count: it fills up over `BUSY_TIME`.
+    pub(crate) fn busy_fraction(&self) -> f32 {
+        self.busy_since.map_or(1.0, |since| {
+            (since.elapsed().as_secs_f32() / BUSY_TIME.as_secs_f32()).min(1.0)
+        })
+    }
+
+    /// Counts the frames of a requested demo load and does it when the bar has been drawn.
+    pub(crate) fn poll_demo(&mut self, ctx: &egui::Context) {
+        if self.demo_loading == 0 {
+            return;
+        }
+        ctx.request_repaint();
+        // The first frame draws the bar, the second one does the work.
+        if self.demo_loading < 2 {
+            self.demo_loading += 1;
+            return;
+        }
+        self.demo_loading = 0;
         self.load_demo();
     }
 
@@ -494,6 +545,7 @@ impl MailstashApp {
             self.fetch_live(None);
             return;
         }
+        self.show_busy("Synchronisiere …");
         let before: std::collections::HashSet<String> = self.mails.iter().map(|m| m.id.clone()).collect();
         let selected = self.mails.get(self.selected).map(|m| m.id.clone());
         if let Err(err) = self.session.refresh() {

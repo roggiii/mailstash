@@ -40,6 +40,7 @@ impl MailstashApp {
         if pressed(egui::Key::ArrowUp) || pressed(egui::Key::K) {
             self.selected = self.selected.saturating_sub(1);
         }
+        self.keep_selected_in_view();
         // "I" is the keyboard way to the first action that reads the mail onto the inventory list.
         if pressed(egui::Key::I)
             && let Some(name) = self.inventory_action()
@@ -52,6 +53,20 @@ impl MailstashApp {
         if pressed(egui::Key::U) {
             self.step_history(false);
         }
+    }
+
+    /// The list follows the keys: a selection that left the visible rows is scrolled back to the
+    /// nearest edge, so the row ends up at the bottom when going down and at the top when going up.
+    fn keep_selected_in_view(&mut self) {
+        let rows = self.rows_in_view.clone();
+        if rows.is_empty() || rows.contains(&self.selected) {
+            return;
+        }
+        self.scroll_to = Some(if self.selected < rows.start {
+            self.selected
+        } else {
+            (self.selected + 1).saturating_sub(rows.len())
+        });
     }
 
     pub(crate) fn show_mailbox(&mut self, ui: &mut egui::Ui) {

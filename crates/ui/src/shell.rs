@@ -22,6 +22,7 @@ impl MailstashApp {
         }
         self.show_connection(ui.ctx());
         self.poll_live(ui.ctx());
+        self.poll_demo(ui.ctx());
         self.poll_switch(ui.ctx());
         self.do_wanted(ui.ctx());
         if ui.input(|i| i.key_pressed(egui::Key::F9)) && !modal_open(ui.ctx()) {
@@ -107,26 +108,39 @@ impl MailstashApp {
             };
             ui.label(position);
 
-            // The newest log line takes what is left; without one, the message.
+            // What is left: a progress bar like Outlook's while mails are fetched; otherwise nothing.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let (line, level) = match self.session.log.last() {
-                    Some(entry) => (log_line(entry), entry.level),
-                    None => (self.message.clone(), Level::Info),
-                };
-                if line.is_empty() {
-                    return;
-                }
-                ui.strong("Log:");
-                // Only what went wrong is coloured; the level is a word of the line.
-                let mut text = egui::RichText::new(&line);
-                match level {
-                    Level::Error => text = text.color(ui.visuals().error_fg_color),
-                    Level::Warning => text = text.color(ui.visuals().warn_fg_color),
-                    Level::Info => {}
-                }
-                let button = egui::Button::new(text).frame(false).truncate();
-                if ui.add(button).on_hover_text(&line).clicked() {
-                    self.tab = Tab::Log;
+                if let Some(live) = self.live.as_ref().filter(|_| self.is_fetching()) {
+                    let (done, total) = live.progress.get();
+                    let (fraction, text) = if total == 0 {
+                        // The list is not known yet: the bar fills up on its own, never quite.
+                        (Some(self.busy_fraction().min(0.9)), "Hole Mails …".to_string())
+                    } else {
+                        (
+                            Some(done as f32 / total as f32),
+                            format!("Hole Mails … {done} von {total}"),
+                        )
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(fraction.unwrap_or(0.0))
+                            .desired_width(160.0)
+                            .desired_height(12.0),
+                    );
+                    ui.label(text);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                } else if self.is_busy() {
+                    // While the window is busy reading, the bar stands at the start; then it fills up.
+                    let fraction = if self.demo_loading > 0 {
+                        0.05
+                    } else {
+                        self.busy_fraction()
+                    };
+                    let bar = egui::ProgressBar::new(fraction)
+                        .desired_width(160.0)
+                        .desired_height(12.0);
+                    ui.add(bar);
+                    ui.label(self.busy_text);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
                 }
             });
         });
@@ -164,7 +178,7 @@ impl MailstashApp {
             ui.menu_button("Datei", |ui| {
                 ui.set_width(MENU_WIDTH);
                 if (cfg!(debug_assertions) || self.simulating) && ui.button("Demo-Postfach laden").clicked() {
-                    self.load_demo();
+                    self.load_demo_later();
                     ui.close();
                 }
                 if ui.button("Inventar als CSV speichern").clicked() {

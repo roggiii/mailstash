@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{Account, GRAPH, Token, Web, encode, refreshed};
-use crate::{Connection, Fetched, Keep};
+use crate::{Connection, Fetched, Keep, Progress};
 
 /// How many of the newest mails of the inbox are shown.
 const NEWEST: usize = 50;
@@ -32,6 +32,7 @@ pub(super) struct Inbox {
     keep: Option<Keep>,
     fingerprint: String,
     remark: Option<String>,
+    progress: Option<Arc<Progress>>,
 }
 
 impl Inbox {
@@ -49,6 +50,7 @@ impl Inbox {
             keep: None,
             fingerprint: String::new(),
             remark: None,
+            progress: None,
         }
     }
 
@@ -215,6 +217,10 @@ impl Connection for Inbox {
         Ok(paths)
     }
 
+    fn watch(&mut self, progress: Arc<Progress>) {
+        self.progress = Some(progress);
+    }
+
     fn work_in(&mut self, folder: &str) {
         self.folder = folder.into();
     }
@@ -240,6 +246,9 @@ impl Connection for Inbox {
             .iter()
             .filter_map(|m| m["id"].as_str().map(str::to_string))
             .collect();
+        if let Some(progress) = &self.progress {
+            progress.set_total(ids.len());
+        }
         ids.into_iter()
             .map(|id| {
                 let mime = if known.contains(&id) {
@@ -248,6 +257,9 @@ impl Connection for Inbox {
                     let url = format!("{user}/messages/{}/$value", encode(&id));
                     Some(self.get("Inhalt einer Mail", &url)?)
                 };
+                if let Some(progress) = &self.progress {
+                    progress.step();
+                }
                 Ok(Fetched { id, mime })
             })
             .collect()

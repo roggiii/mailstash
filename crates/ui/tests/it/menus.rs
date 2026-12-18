@@ -53,7 +53,8 @@ fn the_demo_mailbox_can_be_loaded_from_the_datei_menu() {
     h.get_by_label("Datei").click();
     h.run();
     h.get_by_label("Demo-Postfach laden").click();
-    h.run();
+    // The bar moves for a moment, so the window never settles at once: step instead of run.
+    h.run_steps(5);
     assert_eq!(h.state().mails.len(), 10);
     assert!(
         h.state().message.contains("Demo-Postfach geladen"),
@@ -63,23 +64,21 @@ fn the_demo_mailbox_can_be_loaded_from_the_datei_menu() {
 }
 
 #[test]
-fn a_very_long_status_message_stays_on_one_line_and_does_not_push_the_version_line() {
+fn the_status_line_shows_no_messages_or_log_lines_and_the_version_stays_at_the_edge() {
     let mut h = harness();
     h.run();
     let version_before = h.get_by_label_contains("v0.").rect().top();
     h.state_mut().message = format!("Rechnung - Position gestrichen: {}", "sehr langer Text ".repeat(60));
+    h.state_mut().session.event("Etwas ist passiert", None);
     h.run();
     h.run();
-    let line = h
-        .query_all_by_label_contains("Position gestrichen: sehr langer Text")
-        .next()
-        .expect("the message is shown")
-        .rect();
-    assert!(line.height() < 30.0, "one line: {} px", line.height());
+    assert!(h.query_all_by_label_contains("Position gestrichen").next().is_none());
+    assert!(h.query_all_by_label_contains("Etwas ist passiert").next().is_none());
+    assert!(h.query_by_label("Log:").is_none());
     let version_after = h.get_by_label_contains("v0.").rect().top();
     assert!(
-        (version_after - version_before).abs() < 30.0,
-        "the version line stays near the bottom: {version_before} -> {version_after}"
+        (version_after - version_before).abs() < 1.0,
+        "the version line does not move: {version_before} -> {version_after}"
     );
 }
 
@@ -118,4 +117,63 @@ fn the_status_line_is_visible_on_every_tab_and_in_a_small_window() {
             );
         }
     }
+}
+
+#[test]
+fn the_progress_bar_is_drawn_before_the_demo_mailbox_is_read() {
+    let mut h = harness();
+    let temp = tempfile::tempdir().expect("temp folder");
+    h.state_mut().demo_dir = temp.path().join("demo");
+    h.get_by_label("Datei").click();
+    h.run();
+    h.get_by_label("Demo-Postfach laden").click();
+    h.step();
+    h.get_by_label("Lade Testmails …");
+    h.run_steps(5);
+    assert_eq!(h.state().mails.len(), 10);
+    // A short load keeps the bar for a moment, as the person's feedback; then it is gone.
+    h.get_by_label("Lade Testmails …");
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Lade Testmails …").is_none(),
+        "the bar is gone afterwards"
+    );
+}
+
+#[test]
+fn synchronising_shows_the_bar_for_a_moment_even_when_nothing_is_new() {
+    let mut h = harness();
+    h.run();
+    h.get_by_label("Synchronisieren").click();
+    h.run_steps(3);
+    h.get_by_label("Synchronisiere …");
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Synchronisiere …").is_none(),
+        "the bar is gone afterwards"
+    );
+}
+
+#[test]
+fn the_bar_fills_up_while_it_is_shown() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness();
+    h.run();
+    let value = |h: &Harness<'_, MailstashApp>| {
+        h.get_by_role(egui::accesskit::Role::ProgressIndicator)
+            .accesskit_node()
+            .numeric_value()
+            .expect("the bar has a value")
+    };
+    h.get_by_label("Synchronisieren").click();
+    h.run_steps(2);
+    let first = value(&h);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    h.run_steps(2);
+    let later = value(&h);
+    // The value is in percent.
+    assert!(later > first + 30.0, "the bar moves: {first} -> {later}");
+    assert!(later <= 100.0);
 }

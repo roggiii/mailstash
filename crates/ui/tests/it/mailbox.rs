@@ -158,7 +158,8 @@ fn receiving_picks_up_mail_that_arrived_after_opening() {
     h.run();
     std::fs::write(dir.join("2.eml"), mail(2)).unwrap();
     h.get_by_label("Synchronisieren").click();
-    h.run();
+    // The bar moves for a moment, so the window does not settle at once.
+    h.run_steps(5);
     assert_eq!(h.state().message, "Synchronisiert: 1 neue Mail in Inbox");
     assert!(h.query_all_by_label_contains("Nummer 2").count() > 0);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -198,9 +199,44 @@ fn the_folder_list_comes_from_a_file_that_is_read_again_on_synchronising() {
     h.get_by_label("Verschieben nach Flyer");
     std::fs::write(&path, "# Kommentar\nProjekte/Nord/\n").unwrap();
     h.get_by_label("Synchronisieren").click();
-    h.run();
+    // The bar moves for a moment, so the window does not settle at once.
+    h.run_steps(5);
     h.get_by_label("Verschieben nach Projekte/Nord");
     h.get_by_label("Verschieben nach Projekte");
     assert!(h.query_by_label("Verschieben nach Flyer").is_none());
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn the_arrow_keys_scroll_the_mail_list_along_with_the_selection() {
+    use mailstash_core::mail::{Mail, MockBackend};
+    use mailstash_core::session::Session;
+    let mails = (0..40)
+        .map(|i| Mail {
+            id: format!("m{i}"),
+            folder: "Inbox".into(),
+            subject: format!("Betreff {i}"),
+            ..Mail::default()
+        })
+        .collect();
+    let mut app = MailstashApp::default();
+    app.session = Session::new(Box::new(MockBackend::new(&["Inbox"], mails)));
+    app.reload();
+    let mut h = harness_for(app);
+    h.run();
+    h.run();
+    for _ in 0..25 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+    }
+    let app = h.state();
+    assert_eq!(app.selected, 25);
+    assert!(app.rows_in_view.contains(&25), "{:?}", app.rows_in_view);
+    for _ in 0..25 {
+        h.key_press(egui::Key::ArrowUp);
+        h.run();
+    }
+    let app = h.state();
+    assert_eq!(app.selected, 0);
+    assert!(app.rows_in_view.contains(&0), "{:?}", app.rows_in_view);
 }

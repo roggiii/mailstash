@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError, TryLockError, mpsc};
 
-use mailstash_connect::Connection;
+use mailstash_connect::{Connection, Progress};
 use mailstash_core::mail::parse_eml;
 use mailstash_core::snapshot::{Mover, SharedSnapshot, Snapshot, SnapshotBackend};
 
@@ -52,11 +52,24 @@ pub(crate) struct Live {
     running: Option<mpsc::Receiver<Fetch>>,
     /// The folder the running fetch reads.
     fetching: String,
+    /// How far the running fetch is; the status line shows it.
+    pub(crate) progress: Arc<Progress>,
 }
 
 /// Fetches `folder` and reads the mails; those in `have` are taken over as they are.
-pub(crate) fn fetch(shared: SharedConnection, folder: &str, mut have: HashMap<String, Mail>) -> Fetch {
+pub(crate) fn fetch(shared: SharedConnection, folder: &str, have: HashMap<String, Mail>) -> Fetch {
+    fetch_with(shared, folder, have, Arc::default())
+}
+
+/// Like [`fetch`], and tells `progress` how far it is.
+pub(crate) fn fetch_with(
+    shared: SharedConnection,
+    folder: &str,
+    mut have: HashMap<String, Mail>,
+    progress: Arc<Progress>,
+) -> Fetch {
     let mut connection = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    connection.watch(progress);
     let known: HashSet<String> = have.keys().cloned().collect();
     let content = connection.folders().and_then(|folders| {
         connection.work_in(folder);
@@ -101,6 +114,7 @@ impl MailstashApp {
             connection,
             running: None,
             fetching: String::new(),
+            progress: Arc::default(),
         });
     }
 
@@ -124,15 +138,18 @@ impl MailstashApp {
             .map(|m| (m.id.clone(), m.clone()))
             .collect();
         let (sender, receiver) = mpsc::channel();
+        live.progress = Arc::default();
+        let progress = live.progress.clone();
         std::thread::spawn(move || {
             // Fails only when another source was opened in the meantime.
-            let _ = sender.send(fetch(connection, &folder, have));
+            let _ = sender.send(fetch_with(connection, &folder, have, progress));
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }
         });
         live.running = Some(receiver);
         self.message = "Hole Mails …".into();
+        self.show_busy("Hole Mails …");
     }
 
     /// Asks the server something while no fetch is running.

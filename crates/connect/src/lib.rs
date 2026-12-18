@@ -12,7 +12,7 @@ pub use vault::{Keep, MemoryVault, SystemVault, Vault};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -113,6 +113,29 @@ pub struct Fetched {
     pub mime: Option<Vec<u8>>,
 }
 
+/// How far a fetch is: `done` of `total` mails. `total` is 0 until the list of mails is known.
+#[derive(Debug, Default)]
+pub struct Progress {
+    done: AtomicUsize,
+    total: AtomicUsize,
+}
+
+impl Progress {
+    pub fn set_total(&self, total: usize) {
+        self.total.store(total, Ordering::Relaxed);
+        self.done.store(0, Ordering::Relaxed);
+    }
+
+    pub fn step(&self) {
+        self.done.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `(done, total)`.
+    pub fn get(&self) -> (usize, usize) {
+        (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed))
+    }
+}
+
 /// An opened mailbox. It never deletes and never sends. It stays signed in as long as it lives.
 pub trait Connection: Send {
     /// Short name shown in the window and written to the log.
@@ -125,6 +148,8 @@ pub trait Connection: Send {
     /// The newest mails of the inbox, newest first. Mails in `known` come without their content.
     /// Blocks until done.
     fn fetch(&mut self, known: &HashSet<String>) -> Result<Vec<Fetched>, String>;
+    /// Where [`Self::fetch`] reports how far it is; connections that cannot say ignore it.
+    fn watch(&mut self, _progress: Arc<Progress>) {}
     /// The folder, as [`Self::folders`] names it, that [`Self::fetch`] reads from now on.
     fn work_in(&mut self, _folder: &str) {}
     /// The folder a mail is in now, as [`Self::folders`] names it; `None` when it is gone.
