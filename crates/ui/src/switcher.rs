@@ -47,6 +47,18 @@ pub(crate) struct Switcher {
     sync_wanted: bool,
     /// A change that is fetching.
     running: Option<(Chosen, mpsc::Receiver<Fetch>)>,
+    /// The change the person asked for while jobs are open: they are asked first, as the jobs
+    /// would be thrown away.
+    question: Option<Switch>,
+}
+
+/// What the person wants to change to.
+#[derive(Clone, Copy)]
+pub(crate) enum Switch {
+    /// The mailbox at this place of the list.
+    Mailbox(usize),
+    /// The test mails.
+    Demo,
 }
 
 impl Switcher {
@@ -84,34 +96,72 @@ impl MailstashApp {
             if settings.accounts.is_empty() {
                 ui.weak("Noch kein Postfach angelegt");
             }
-            let free = self.session.jobs().is_empty();
             // The names stand a little in from the left edge.
             ui.spacing_mut().button_padding.x = 14.0;
             for (n, account) in settings.accounts.iter().enumerate() {
                 let shown = self.shown_mailbox().is_some_and(|c| c.key == key(account));
                 let entry = egui::Button::selectable(shown, account.title());
-                if ui.add_enabled(free, entry).clicked() {
+                if ui.add(entry).clicked() {
                     chosen = Some(n);
                     ui.close();
                 }
             }
-            if !free {
-                ui.weak(JOBS_FIRST);
-            }
             // The invented mails are offered by debug builds and with `--simulate_mails`.
             if cfg!(debug_assertions) || self.simulating {
                 ui.separator();
-                if ui.add_enabled(free, egui::Button::new("Demo-Postfach laden")).clicked() {
+                if ui.button("Demo-Postfach laden").clicked() {
                     load_demo = true;
                     ui.close();
                 }
             }
         });
         if load_demo {
-            self.load_demo_later();
+            self.change_to(ui.ctx(), Switch::Demo);
         }
         if let Some(n) = chosen {
-            self.switch_to(ui.ctx(), n);
+            self.change_to(ui.ctx(), Switch::Mailbox(n));
+        }
+    }
+
+    /// Changes to what was chosen; with open jobs only after the person agreed that they go.
+    fn change_to(&mut self, ctx: &egui::Context, what: Switch) {
+        if self.session.jobs().is_empty() {
+            self.do_change(ctx, what);
+        } else {
+            self.switcher.question = Some(what);
+        }
+    }
+
+    fn do_change(&mut self, ctx: &egui::Context, what: Switch) {
+        match what {
+            Switch::Mailbox(n) => self.switch_to(ctx, n),
+            Switch::Demo => self.load_demo_later(),
+        }
+    }
+
+    /// The question before open jobs are thrown away by a change.
+    pub(crate) fn show_switch_question(&mut self, ctx: &egui::Context) {
+        let Some(what) = self.switcher.question else {
+            return;
+        };
+        let jobs = self.session.jobs().len();
+        let (mut yes, mut no) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("switch_mailbox")).show(ctx, |ui| {
+            ui.set_min_size(POPUP_SIZE);
+            let word = if jobs == 1 { "offener Job" } else { "offene Jobs" };
+            ui.strong(format!("{jobs} {word}"));
+            ui.label("Beim Wechseln werden alle offenen Jobs verworfen. Trotzdem wechseln?");
+            ui.horizontal(|ui| {
+                yes = ui.button("Ja, verwerfen und wechseln").clicked();
+                no = ui.button("Abbrechen").clicked();
+            });
+        });
+        if yes {
+            self.session.discard_jobs();
+            self.do_change(ctx, what);
+        }
+        if yes || no || modal.should_close() {
+            self.switcher.question = None;
         }
     }
 
@@ -216,8 +266,8 @@ impl MailstashApp {
         self.save_connection(&settings);
     }
 
-    /// At the start: the mailbox that was open last, if its sign-in was kept. Without one the
-    /// browser would open unasked.
+    /// At the start: the mailbox that was open last, if its sign-in was kept, is opened without a
+    /// window. Without one the browser would open unasked.
     pub(crate) fn reopen_last(&mut self, ctx: &egui::Context) {
         let mut settings = self.saved_settings();
         let last = settings
@@ -233,7 +283,7 @@ impl MailstashApp {
         }
         settings.selected = n;
         self.save_connection(&settings);
-        self.open_and_sign_in(ctx);
+        self.open_silently(ctx);
     }
 
     /// Takes over a finished change.
@@ -349,5 +399,23 @@ mod tests {
         app.vault.store("1", "kept").unwrap();
         app.reopen_last(&ctx);
         assert!(app.connection.is_some());
+    }
+
+    #[test]
+    fn a_change_with_open_jobs_asks_first_and_keeps_them_until_the_answer() {
+        let ctx = egui::Context::default();
+        let mut app = MailstashApp::default();
+        app.use_folders(&["Posteingang", "Ablage"]);
+        let mail = app.mails[0].clone();
+        // Nothing waiting: the change is made at once, with no question.
+        app.change_to(&ctx, Switch::Demo);
+        assert!(app.switcher.question.is_none());
+        // A move that is chosen but not made is a job.
+        app.session.act(&mail, Action::MoveTo("Ablage".into())).unwrap();
+        assert_eq!(app.session.jobs().len(), 1);
+        app.change_to(&ctx, Switch::Demo);
+        assert!(app.switcher.question.is_some(), "it asks");
+        assert_eq!(app.session.jobs().len(), 1, "the jobs stay until the answer");
+        assert_eq!(app.session.discard_jobs(), 1);
     }
 }

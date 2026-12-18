@@ -210,6 +210,7 @@ impl MailstashApp {
         };
         let (mut yes, mut no) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("delete_action")).show(ctx, |ui| {
+            ui.set_min_size(POPUP_SIZE);
             ui.label(format!(
                 "Aktion \"{name}\" löschen? Die Marke verschwindet von allen Mails."
             ));

@@ -101,6 +101,8 @@ const DESCRIPTION_MAX_WIDTH: f32 = 420.0;
 /// How wide the mail list is, always: the chips of the three starting actions fit side by side in
 /// one line. With more or longer actions they wrap, and the row under the pointer grows.
 const MAIL_LIST_WIDTH: f32 = 370.0;
+/// The least size of a question popup: they do not shrink to their text.
+pub(crate) const POPUP_SIZE: egui::Vec2 = egui::vec2(480.0, 170.0);
 
 /// The width of the draggable grip between the mail preview and the inventory column.
 const COLUMN_GRIP: f32 = 8.0;

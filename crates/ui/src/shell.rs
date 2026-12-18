@@ -17,6 +17,7 @@ impl MailstashApp {
         self.show_moved_question(ui.ctx());
         self.show_action_dialog(ui.ctx());
         self.show_delete_question(ui.ctx());
+        self.show_switch_question(ui.ctx());
         if std::mem::take(&mut self.reopen) {
             self.reopen_last(ui.ctx());
         }

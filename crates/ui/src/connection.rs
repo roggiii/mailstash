@@ -74,6 +74,9 @@ pub(crate) struct ConnectionDialog {
     vault: Arc<dyn Vault>,
     /// The mailboxes as they were last saved: "Speichern" is for what differs from them.
     saved: Vec<Account>,
+    /// Opens the mailbox at the start without a window: the status line shows the bar, and the
+    /// browser is never opened. When it fails, the person finds out in the log.
+    silent: bool,
 }
 
 impl ConnectionDialog {
@@ -89,6 +92,7 @@ impl ConnectionDialog {
             removing: false,
             opening: Chosen::default(),
             vault: Arc::new(MemoryVault::default()),
+            silent: false,
         }
     }
 
@@ -202,6 +206,7 @@ impl ConnectionDialog {
         let question = format!("Postfach {} aus der Liste entfernen?", account.title());
         let (mut yes, mut no) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("remove_account")).show(ctx, |ui| {
+            ui.set_min_size(POPUP_SIZE);
             ui.label(question);
             ui.weak("Mails, Tags und Inventar bleiben erhalten.");
             ui.horizontal(|ui| {
@@ -462,9 +467,15 @@ impl ConnectionDialog {
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, result) = mpsc::channel();
         let (ctx, stop) = (ctx.clone(), cancel.clone());
+        let silent = self.silent;
         std::thread::spawn(move || {
             let open = |url: &str| {
-                ctx.open_url(egui::OpenUrl::new_tab(url));
+                if silent {
+                    // The kept sign-in did not work: stop instead of opening the browser unasked.
+                    stop.store(true, Ordering::Relaxed);
+                } else {
+                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                }
                 ctx.request_repaint();
             };
             let run = TestRun {
@@ -584,10 +595,21 @@ impl MailstashApp {
                 }
                 Err(why) => {
                     self.fail(Level::Error, format!("Postfach nicht geöffnet: {why}"));
+                    if dialog.silent {
+                        return;
+                    }
                     dialog.outcome = Some(Err(why));
                 }
             },
             None => {}
+        }
+        if dialog.silent {
+            // No window: the bar in the status line shows that something is going on.
+            if !self.is_busy() {
+                self.show_busy("Anmelden …");
+            }
+            self.connection = Some(dialog);
+            return;
         }
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(SIDE_ROOM);
         let window = egui::Modal::new(egui::Id::unique("connection_window")).frame(frame);
@@ -640,6 +662,14 @@ impl MailstashApp {
     /// Opens the manager and, in it, the chosen mailbox.
     pub(crate) fn open_and_sign_in(&mut self, ctx: &egui::Context) {
         let mut dialog = self.new_dialog();
+        dialog.start(ctx, true);
+        self.connection = Some(dialog);
+    }
+
+    /// Opens the chosen mailbox on its kept sign-in without showing the manager.
+    pub(crate) fn open_silently(&mut self, ctx: &egui::Context) {
+        let mut dialog = self.new_dialog();
+        dialog.silent = true;
         dialog.start(ctx, true);
         self.connection = Some(dialog);
     }
@@ -724,5 +754,37 @@ mod tests {
         dialog.remove();
         assert_eq!(dialog.settings.accounts.len(), 1);
         assert_eq!(dialog.settings.selected, 0);
+    }
+
+    /// The mailbox that is opened at the start has no window: while it signs in the dialog only
+    /// waits and the bar runs; when it fails there is a note and no window.
+    #[test]
+    fn a_silent_sign_in_shows_no_window_and_ends_with_a_note_when_it_fails() {
+        let ctx = egui::Context::default();
+        let mut app = MailstashApp::default();
+        let (sender, result) = mpsc::channel();
+        let mut dialog = ConnectionDialog::new(None);
+        dialog.silent = true;
+        dialog.running = Some(Running {
+            cancel: Arc::default(),
+            result,
+        });
+        app.connection = Some(dialog);
+        let frame = |app: &mut MailstashApp| {
+            let mut out = ctx.run_ui(Default::default(), |ui| app.show_connection(ui.ctx()));
+            out.textures_delta.clear();
+        };
+        frame(&mut app);
+        assert!(app.connection.is_some(), "still signing in");
+        assert!(app.is_busy(), "the bar runs");
+        assert!(ctx.memory(|m| m.top_modal_layer()).is_none(), "no window is open");
+        sender.send(Done::Opened(Err("abgelaufen".into()))).unwrap();
+        frame(&mut app);
+        assert!(app.connection.is_none(), "nothing is left open");
+        assert!(
+            app.message.contains("Postfach nicht geöffnet: abgelaufen"),
+            "{}",
+            app.message
+        );
     }
 }

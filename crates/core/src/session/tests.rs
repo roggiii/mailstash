@@ -490,3 +490,28 @@ fn a_position_of_the_persons_own_is_removed_for_good_but_one_from_the_invoice_on
     assert_eq!(s.inventory.items.len(), 2);
     assert!(s.inventory.items[1].manual);
 }
+
+#[test]
+fn discarding_the_jobs_takes_back_the_moves_and_the_forwards_for_good() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = invoice_mail("1", "x");
+    let b = invoice_mail("2", "y");
+    let mut s = session(false, vec![a.clone(), b.clone()])
+        .with_tags_file(dir.path().join("tags.json"))
+        .with_actions_file(dir.path().join("aktionen.json"));
+    s.act(&a, Action::MoveTo("Archiv".into())).unwrap();
+    // An action that forwards, without an address: a job that cannot be run, but is waiting.
+    s.toggle_tag(&b, "Buchhaltung").unwrap();
+    s.toggle_tag(&b, "Inventarisieren").unwrap();
+    assert_eq!(s.jobs().len(), 2);
+    assert_eq!(s.runnable_jobs(), (1, 0), "the forward has no address");
+    assert_eq!(s.discard_jobs(), 2);
+    assert!(s.jobs().is_empty());
+    assert_eq!(s.planned_folder("1"), None);
+    // Only what was a job goes; the other tag stays.
+    assert_eq!(s.tags.get("2"), Some(&vec!["Inventarisieren".to_string()]));
+    // Nothing is left to ask about, and it stays that way after a reload.
+    assert_eq!(s.discard_jobs(), 0);
+    let again = session(false, vec![a, b]).with_tags_file(dir.path().join("tags.json"));
+    assert!(again.jobs().is_empty());
+}

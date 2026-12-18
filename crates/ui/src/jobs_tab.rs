@@ -184,6 +184,7 @@ impl MailstashApp {
         }
         let (moves, forwards) = self.session.runnable_jobs();
         let modal = egui::Modal::new(egui::Id::unique("run_jobs")).show(ctx, |ui| {
+            ui.set_min_size(POPUP_SIZE);
             ui.strong("Produktivpostfach");
             ui.label(format!(
                 "{moves} Mail(s) wirklich verschieben und {forwards} Weiterleitung(en) vorbereiten?"

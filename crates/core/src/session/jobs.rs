@@ -227,6 +227,30 @@ impl Session {
         Ok(run)
     }
 
+    /// Throws away everything that is waiting: the moves chosen are taken back and the actions that
+    /// forward are taken off their mails. Returns how many jobs there were.
+    pub fn discard_jobs(&mut self) -> usize {
+        let jobs = self.jobs();
+        for job in &jobs {
+            match &job.task {
+                Task::Move { .. } => self.drop_move(&job.mail_id),
+                Task::Action { name, .. } => {
+                    if let Some(names) = self.tags.get_mut(&job.mail_id) {
+                        names.retain(|n| n != name);
+                        if names.is_empty() {
+                            self.tags.remove(&job.mail_id);
+                        }
+                    }
+                }
+            }
+        }
+        if !jobs.is_empty() {
+            self.save_tags();
+            self.event(format!("{} offene Jobs verworfen", jobs.len()), None);
+        }
+        jobs.len()
+    }
+
     /// Takes back a move that was only chosen: the mail stays where it is.
     pub fn drop_move(&mut self, mail_id: &str) {
         let Some((last, _)) = self.planned_move(mail_id) else {

@@ -92,6 +92,7 @@ impl MailstashApp {
         let mut chosen = None;
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::unique("moved_mails")).show(ctx, |ui| {
+            ui.set_min_size(POPUP_SIZE);
             ui.set_width(560.0_f32.min(ui.ctx().content_rect().width() - 60.0));
             ui.heading("Inzwischen verschoben");
             ui.label("Diese Mails liegen nicht mehr dort, wo sie beim Vormerken waren.");
