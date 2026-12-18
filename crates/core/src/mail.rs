@@ -30,6 +30,9 @@ pub struct Mail {
     pub subject: String,
     pub date: String,
     pub body: String,
+    /// The HTML of the mail when it has an HTML part; empty for a mail of plain text.
+    #[serde(default)]
+    pub html: String,
     pub attachments: Vec<Attachment>,
 }
 
@@ -161,6 +164,7 @@ pub fn create_demo_folder(dir: &Path) -> std::io::Result<()> {
         sample!("08_nur_link_ohne_pdf.eml"),
         sample!("09_gutschrift.eml"),
         sample!("10_gescannte_rechnung.eml"),
+        sample!("11_newsletter_html.eml"),
     ];
     if dir.exists() {
         return Ok(());
@@ -181,6 +185,7 @@ pub fn demo_backend() -> MockBackend {
         subject: subject.into(),
         date: "2026-12-01".into(),
         body: body.into(),
+        html: String::new(),
         attachments: Vec::new(),
     };
     MockBackend::new(
@@ -422,6 +427,19 @@ fn expand_attachment(name: String, bytes: &[u8], depth: usize) -> Vec<Attachment
     }
 }
 
+/// The HTML part of the message, as the sender wrote it. A mail of plain text has none.
+fn html_of(message: &mail_parser::Message) -> String {
+    message
+        .html_body
+        .iter()
+        .filter_map(|id| message.part(*id))
+        .find_map(|part| match &part.body {
+            mail_parser::PartType::Html(html) => Some(html.to_string()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// Parses raw RFC 822 bytes. Attachments are listed by name; their text comes from an extractor.
 pub fn parse_eml(raw: &[u8], id: &str, folder: &str) -> Mail {
     let Some(message) = mail_parser::MessageParser::default().parse(raw) else {
@@ -455,6 +473,7 @@ pub fn parse_eml(raw: &[u8], id: &str, folder: &str) -> Mail {
         subject: message.subject().unwrap_or_default().to_string(),
         date: message.date().map(|d| d.to_rfc3339()).unwrap_or_default(),
         body: message.body_text(0).map(|b| b.into_owned()).unwrap_or_default(),
+        html: html_of(&message),
         attachments,
     }
 }
@@ -477,7 +496,7 @@ mod tests {
         let dir = temp.path().join("demo");
         create_demo_folder(&dir).unwrap();
         let mails = EmlFolderBackend::new(&dir).list(INBOX).unwrap();
-        assert_eq!(mails.len(), 10);
+        assert_eq!(mails.len(), 11);
         let with_pdf = mails.iter().filter(|m| m.attachments.iter().any(|a| a.data.is_some()));
         // Number 08 carries only a link.
         assert_eq!(with_pdf.count(), 9);
@@ -486,7 +505,7 @@ mod tests {
         std::fs::remove_file(dir.join("07_mahnung.eml")).unwrap();
         create_demo_folder(&dir).unwrap();
         let mails = EmlFolderBackend::new(&dir).list(INBOX).unwrap();
-        assert_eq!(mails.len(), 10);
+        assert_eq!(mails.len(), 11);
         assert!(mails.iter().any(|m| m.id == "eigene.eml"));
         assert!(!mails.iter().any(|m| m.id == "07_mahnung.eml"));
     }
@@ -509,6 +528,18 @@ mod tests {
         assert_eq!(m.from, "Max Muster <max@lieferant.example>");
         assert_eq!(m.subject, "Rechnung 4711");
         assert!(m.body.contains("119,00"));
+    }
+
+    #[test]
+    fn the_html_part_of_a_mail_is_kept_and_a_plain_mail_has_none() {
+        let both = "From: a@b.example\r\nSubject: Hallo\r\nMIME-Version: 1.0\r\n\
+            Content-Type: multipart/alternative; boundary=\"X\"\r\n\r\n\
+            --X\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nNur Text\r\n\
+            --X\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Mit <b>HTML</b></p>\r\n--X--\r\n";
+        let m = parse_eml(both.as_bytes(), "h.eml", "Inbox");
+        assert!(m.html.contains("<b>HTML</b>"), "{}", m.html);
+        assert!(m.body.contains("Nur Text"));
+        assert!(parse_eml(EML.as_bytes(), "a.eml", "Inbox").html.is_empty());
     }
 
     #[test]

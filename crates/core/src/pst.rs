@@ -229,6 +229,7 @@ fn read_message(store: &Rc<UnicodeStore>, node_id: u32) -> Option<Mail> {
         subject,
         date,
         body,
+        html: String::new(),
         attachments,
     })
 }

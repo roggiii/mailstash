@@ -1,0 +1,36 @@
+From: Elektrohandel Wiesengrund <news@wiesengrund.example>
+To: Erika Beispiel <erika@beispielkunde.example>
+Subject: Winterangebote bei Wiesengrund
+Date: Thu, 26 Nov 2026 08:00:00 +0100
+Message-ID: <11_newsletter_html@wiesengrund.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="----=_Teil_11_newsletter_html"
+
+------=_Teil_11_newsletter_html
+Content-Type: text/plain; charset=utf-8
+
+Winterangebote bei Wiesengrund: https://wiesengrund.example/winter
+
+------=_Teil_11_newsletter_html
+Content-Type: text/html; charset=utf-8
+
+<html>
+<body>
+<h1>Winterangebote</h1>
+<p>Liebe Frau Beispiel,<br>
+diese Woche gibt es <b>20 % Rabatt</b> auf ausgew&auml;hlte Ger&auml;te:</p>
+<ul>
+<li>Dockingstation <i>USB-C</i> f&uuml;r 71,20 EUR</li>
+<li>Monitor 27 Zoll f&uuml;r 199,20 EUR</li>
+</ul>
+<table>
+<tr><td><b>Artikel</b></td><td><b>Preis</b></td></tr>
+<tr><td>Dockingstation</td><td>71,20 EUR</td></tr>
+<tr><td>Monitor</td><td>199,20 EUR</td></tr>
+</table>
+<p><a href="https://wiesengrund.example/winter">Alle Angebote ansehen</a></p>
+<blockquote>Die Aktion gilt bis zum 31.12.2026.</blockquote>
+</body>
+</html>
+
+------=_Teil_11_newsletter_html--

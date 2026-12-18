@@ -59,21 +59,41 @@ impl FakeServer {
         Some(self.moved.get(id).cloned().unwrap_or_else(|| Self::home(n).to_string()))
     }
 
+    /// A newsletter with a text and a part of HTML, as shops send them.
+    fn newsletter(n: usize, shop: usize) -> Vec<u8> {
+        let (day, hour) = (1 + n % 28, n % 24);
+        format!(
+            "From: Shop {shop} <news@shop{shop}.example>\r\nTo: info@firma.example\r\n\
+             Subject: Neuigkeiten Nr. {n}\r\nDate: {day} Dec 2026 {hour:02}:00:00 +0100\r\n\
+             MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"grenze\"\r\n\r\n\
+             --grenze\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+             Unser Newsletter Nr. {n}: https://shop{shop}.example/angebote\r\n\
+             --grenze\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+             <html><body><h1>Neuigkeiten Nr. {n}</h1>\
+             <p>Liebe Kundin, lieber Kunde,<br>unsere <b>Angebote</b> der Woche:</p>\
+             <ul><li>Dockingstation <i>USB-C</i> für 89,00 EUR</li><li>Monitor 27 Zoll für 249,00 EUR</li></ul>\
+             <table><tr><td>Menge</td><td>Preis</td></tr><tr><td>2</td><td>9,00 EUR</td></tr></table>\
+             <p><a href=\"https://shop{shop}.example/angebote\">Alle Angebote ansehen</a></p>\
+             <blockquote>Gilt nur solange der Vorrat reicht.</blockquote>\
+             </body></html>\r\n--grenze--\r\n"
+        )
+        .into_bytes()
+    }
+
     /// The mail as the server would give it: an invoice, every fifth one a newsletter.
     fn mime(n: usize) -> Vec<u8> {
         let shop = n % 17;
         let (quantity, price) = (1 + n % 5, 10 + n % 90);
-        let body = if n % 5 == 4 {
-            "Guten Tag,\n\nunser Newsletter mit Neuigkeiten.\n".to_string()
-        } else {
-            format!(
-                "Guten Tag,\n\nanbei Ihre Rechnung.\n\nRechnungsnummer: RE-2026-{n:04}\n\
-                 Menge  Bezeichnung  Einzelpreis  Gesamt\n\
-                 {quantity} x Artikel {n}    {price},00    {total},00 EUR\n\
-                 Nettobetrag: {total},00 EUR\n\nZahlbar bis 31.12.2026 ohne Abzug.\n",
-                total = quantity * price
-            )
-        };
+        if n % 5 == 4 {
+            return Self::newsletter(n, shop);
+        }
+        let body = format!(
+            "Guten Tag,\n\nanbei Ihre Rechnung.\n\nRechnungsnummer: RE-2026-{n:04}\n\
+             Menge  Bezeichnung  Einzelpreis  Gesamt\n\
+             {quantity} x Artikel {n}    {price},00    {total},00 EUR\n\
+             Nettobetrag: {total},00 EUR\n\nZahlbar bis 31.12.2026 ohne Abzug.\n",
+            total = quantity * price
+        );
         let (day, hour) = (1 + n % 28, n % 24);
         format!(
             "From: Shop {shop} <rechnung@shop{shop}.example>\r\nTo: info@firma.example\r\n\

@@ -14,7 +14,7 @@ type Position = (&'static str, i64, i64);
 fn each_invented_invoice_is_read_as_expected() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/rechnungen");
     let mails = EmlFolderBackend::new(dir).list("Inbox").expect("sample folder");
-    let expected: [Expected; 10] = [
+    let expected: [Expected; 11] = [
         (
             "01",
             Some(14_030),
@@ -34,6 +34,8 @@ fn each_invented_invoice_is_read_as_expected() {
         ("08", None, &[]),
         ("09", None, &[]),
         ("10", None, &[]),
+        // A newsletter with HTML: no invoice in it.
+        ("11", None, &[]),
     ];
     assert_eq!(mails.len(), expected.len());
     for (mail, (prefix, net, positions)) in mails.iter().zip(expected) {

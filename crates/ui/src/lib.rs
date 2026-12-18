@@ -21,6 +21,7 @@ mod connection;
 mod fake_server;
 mod folders;
 mod help_page;
+mod html_view;
 mod inventory_tab;
 mod inventory_versions;
 mod job_run;
@@ -206,6 +207,10 @@ pub struct MailstashApp {
     pub rows_in_view: std::ops::Range<usize>,
     /// The selected row the list was last scrolled to.
     followed: usize,
+    /// The HTML of the shown mail read into blocks, with the id of the mail.
+    html_cache: Option<(String, Vec<html_view::Block>)>,
+    /// Shows the text of a mail with HTML instead of the HTML.
+    html_as_text: bool,
     /// The jobs that are being run in the background on a server mailbox.
     pub(crate) job_run: Option<job_run::JobRun>,
     /// The mail the pointer is on in the warning; its row is lit.
@@ -298,6 +303,8 @@ impl Default for MailstashApp {
             scroll_to: None,
             rows_in_view: 0..0,
             followed: 0,
+            html_cache: None,
+            html_as_text: false,
             job_run: None,
             hovered_unfiled: None,
             test_addresses: false,

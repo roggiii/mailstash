@@ -42,13 +42,7 @@ impl MailstashApp {
             .id_salt("original")
             .max_height(top)
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if !mail.body.trim().is_empty() {
-                    ui.label(&mail.body);
-                } else {
-                    ui.weak("(Mail ohne Text)");
-                }
-            });
+            .show(ui, |ui| self.show_mail_text(ui, mail));
         if !has_attachments {
             return;
         }
@@ -81,6 +75,38 @@ impl MailstashApp {
     }
 
     /// The attachment half: its names, notes and page buttons stand still, only the page scrolls.
+    /// The text of the mail: its HTML, drawn as a mail program does, or the plain text.
+    fn show_mail_text(&mut self, ui: &mut egui::Ui, mail: &Mail) {
+        let has_html = !mail.html.trim().is_empty();
+        if has_html {
+            let label = if self.html_as_text {
+                "Als HTML anzeigen"
+            } else {
+                "Nur Text anzeigen"
+            };
+            if ui.small_button(label).clicked() {
+                self.html_as_text = !self.html_as_text;
+            }
+        }
+        if has_html && !self.html_as_text {
+            let current = self.html_cache.as_ref().is_some_and(|(id, _)| *id == mail.id);
+            if !current {
+                self.html_cache = Some((mail.id.clone(), html_view::parse(&mail.html)));
+            }
+            if let Some((_, blocks)) = &self.html_cache
+                && !blocks.is_empty()
+            {
+                html_view::show(ui, blocks);
+                return;
+            }
+        }
+        if mail.body.trim().is_empty() {
+            ui.weak("(Mail ohne Text)");
+        } else {
+            ui.label(&mail.body);
+        }
+    }
+
     pub(crate) fn show_attachment(&mut self, ui: &mut egui::Ui, mail: &Mail) {
         // Many attachments scroll in a strip of their own (about two lines high), so that they cannot
         // push the page out of the half.

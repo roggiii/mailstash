@@ -282,3 +282,40 @@ fn scrolling_with_the_wheel_is_not_pulled_back_to_the_selected_row() {
         app.rows_in_view
     );
 }
+
+#[test]
+fn the_html_of_a_mail_is_shown_as_text_with_a_switch_to_the_plain_text() {
+    use mailstash_core::mail::{Mail, MockBackend};
+    use mailstash_core::session::Session;
+    let mail = Mail {
+        id: "h".into(),
+        folder: "Inbox".into(),
+        from: "Shop <a@b.example>".into(),
+        subject: "Angebote".into(),
+        body: "Nur der Text".into(),
+        html: "<html><body><h1>Große Überschrift</h1><p>Mit <b>fettem</b> Text und \
+               <a href=\"https://x.example\">einem Link</a>.</p><ul><li>Erstens</li></ul>\
+               <script>alert(1)</script></body></html>"
+            .into(),
+        ..Mail::default()
+    };
+    let mut app = MailstashApp::default();
+    app.session = Session::new(Box::new(MockBackend::new(&["Inbox"], vec![mail])));
+    app.reload();
+    let mut h = harness_for(app);
+    h.run();
+    h.run();
+    h.get_by_label_contains("Große Überschrift");
+    h.get_by_label_contains("Mit fettem Text und einem Link.");
+    h.get_by_label_contains("• Erstens");
+    assert!(h.query_by_label_contains("<h1>").is_none(), "no tags on the screen");
+    assert!(h.query_by_label_contains("alert").is_none(), "no script");
+    assert!(h.query_by_label_contains("Nur der Text").is_none());
+    h.get_by_label("Nur Text anzeigen").click();
+    h.run();
+    h.get_by_label_contains("Nur der Text");
+    assert!(h.query_by_label_contains("Große Überschrift").is_none());
+    h.get_by_label("Als HTML anzeigen").click();
+    h.run();
+    h.get_by_label_contains("Große Überschrift");
+}

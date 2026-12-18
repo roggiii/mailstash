@@ -58,7 +58,7 @@ fn the_demo_mailbox_can_be_loaded_from_the_datei_menu() {
     h.get_by_label("Demo-Postfach laden").click();
     // The bar moves for a moment, so the window never settles at once: step instead of run.
     h.run_steps(5);
-    assert_eq!(h.state().mails.len(), 10);
+    assert_eq!(h.state().mails.len(), 11);
     assert!(
         h.state().message.contains("Demo-Postfach geladen"),
         "{}",
@@ -133,7 +133,7 @@ fn the_progress_bar_is_drawn_before_the_demo_mailbox_is_read() {
     h.step();
     h.get_by_label("Lade Testmails …");
     h.run_steps(5);
-    assert_eq!(h.state().mails.len(), 10);
+    assert_eq!(h.state().mails.len(), 11);
     // A short load keeps the bar for a moment, as the person's feedback; then it is gone.
     h.get_by_label("Lade Testmails …");
     std::thread::sleep(std::time::Duration::from_millis(1000));
