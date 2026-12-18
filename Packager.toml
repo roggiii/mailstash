@@ -13,7 +13,7 @@ license-file = "LICENSE-MIT"
 out-dir = "dist"
 binaries-dir = "target/release"
 binaries = [{ path = "mailstash", main = true }]
-icons = ["assets/icon.png"]
+icons = ["assets/icon.png", "assets/icon.ico"]
 
 # Per-platform choice; `cargo packager --formats` overrides it.
 formats = ["nsis", "wix", "dmg", "deb", "appimage"]

@@ -16,3 +16,7 @@ mailstash-update = { workspace = true }
 egui = { workspace = true }
 # wgpu draws; OpenGL (glow) is the fallback on old GPUs and drivers.
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "glow", "accesskit", "wayland", "x11", "persistence", "clipboard", "links"] }
+
+[target.'cfg(windows)'.build-dependencies]
+# Puts the icon into the .exe, so that Explorer, the Start menu and shortcuts show it.
+winresource = "0.1"
