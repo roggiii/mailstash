@@ -58,6 +58,11 @@ impl MailstashApp {
     /// The list follows the keys: a selection that left the visible rows is scrolled back to the
     /// nearest edge, so the row ends up at the bottom when going down and at the top when going up.
     fn keep_selected_in_view(&mut self) {
+        // Only when the selection moved: the person who scrolls with the wheel must not be pulled
+        // back to the selected row.
+        if std::mem::replace(&mut self.followed, self.selected) == self.selected {
+            return;
+        }
         let rows = self.rows_in_view.clone();
         if rows.is_empty() || rows.contains(&self.selected) {
             return;

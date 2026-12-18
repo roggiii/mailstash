@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 
 mod actions_tab;
 mod connection;
+mod fake_server;
 mod folders;
 mod help_page;
 mod inventory_tab;
@@ -195,6 +196,8 @@ pub struct MailstashApp {
     scroll_to: Option<usize>,
     /// The rows of the mail list that were wholly visible in the last frame.
     pub rows_in_view: std::ops::Range<usize>,
+    /// The selected row the list was last scrolled to.
+    followed: usize,
     /// The mail the pointer is on in the warning; its row is lit.
     pub hovered_unfiled: Option<String>,
     /// Mails whose rows are tinted red to point them out, and since when (`None` until the
@@ -282,6 +285,7 @@ impl Default for MailstashApp {
             mcp_failed: false,
             scroll_to: None,
             rows_in_view: 0..0,
+            followed: 0,
             hovered_unfiled: None,
             test_addresses: false,
             action_dialog: None,

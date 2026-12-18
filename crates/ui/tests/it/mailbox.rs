@@ -240,3 +240,45 @@ fn the_arrow_keys_scroll_the_mail_list_along_with_the_selection() {
     assert_eq!(app.selected, 0);
     assert!(app.rows_in_view.contains(&0), "{:?}", app.rows_in_view);
 }
+
+#[test]
+fn scrolling_with_the_wheel_is_not_pulled_back_to_the_selected_row() {
+    use mailstash_core::mail::{Mail, MockBackend};
+    use mailstash_core::session::Session;
+    let mails = (0..40)
+        .map(|i| Mail {
+            id: format!("m{i}"),
+            folder: "Inbox".into(),
+            subject: format!("Betreff {i}"),
+            ..Mail::default()
+        })
+        .collect();
+    let mut app = MailstashApp::default();
+    app.session = Session::new(Box::new(MockBackend::new(&["Inbox"], mails)));
+    app.reload();
+    let mut h = harness_for(app);
+    h.run();
+    h.run();
+    assert_eq!(h.state().selected, 0);
+    // The pointer is over the list; the wheel turns down.
+    let over = h.get_by_label_contains("Betreff 1").rect().center();
+    h.event(egui::Event::PointerMoved(over));
+    for _ in 0..6 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -4.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(5);
+    let app = h.state();
+    assert_eq!(app.selected, 0, "the wheel does not change the selection");
+    assert!(
+        app.rows_in_view.start > 3,
+        "the list stays where it was scrolled to: {:?}",
+        app.rows_in_view
+    );
+}

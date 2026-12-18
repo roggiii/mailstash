@@ -4,7 +4,7 @@
 //! need the browser again. Nothing of that is written anywhere.
 
 use std::collections::HashMap;
-use std::sync::{PoisonError, mpsc};
+use std::sync::{Mutex, PoisonError, mpsc};
 
 use mailstash_connect::{Account, Settings};
 use serde_json::{Value, json};
@@ -33,6 +33,9 @@ impl From<&Account> for Chosen {
     }
 }
 
+/// The id of the test server in place of a mailbox; it is never saved.
+const TEST_SERVER_ID: &str = "test-server";
+
 /// Open jobs belong to the mailbox they were made in and are not kept when another one is opened.
 pub(crate) const JOBS_FIRST: &str = "Erst die offenen Jobs ausführen oder rückgängig machen";
 
@@ -59,6 +62,8 @@ pub(crate) enum Switch {
     Mailbox(usize),
     /// The test mails.
     Demo,
+    /// The slow server with invented mails.
+    TestServer,
 }
 
 impl Switcher {
@@ -87,6 +92,7 @@ impl MailstashApp {
         let arrow = drop_button(ui, "Postfach wechseln");
         let mut chosen = None;
         let mut load_demo = false;
+        let mut test_server = false;
         // Centred under both buttons, and as wide as the longest name needs.
         let both = manager.rect.union(arrow.rect);
         let list = egui::Popup::menu(&arrow).anchor(both).align(egui::RectAlign::BOTTOM);
@@ -113,10 +119,18 @@ impl MailstashApp {
                     load_demo = true;
                     ui.close();
                 }
+                let slow = "2000 erfundene Mails, jede Mail braucht 0,1 s zum Holen oder Verschieben";
+                if ui.button("Test-Server (langsam)").on_hover_text(slow).clicked() {
+                    test_server = true;
+                    ui.close();
+                }
             }
         });
         if load_demo {
             self.change_to(ui.ctx(), Switch::Demo);
+        }
+        if test_server {
+            self.change_to(ui.ctx(), Switch::TestServer);
         }
         if let Some(n) = chosen {
             self.change_to(ui.ctx(), Switch::Mailbox(n));
@@ -136,7 +150,27 @@ impl MailstashApp {
         match what {
             Switch::Mailbox(n) => self.switch_to(ctx, n),
             Switch::Demo => self.load_demo_later(),
+            Switch::TestServer => self.open_test_server(ctx),
         }
+    }
+
+    /// Opens the slow server with invented mails the way a real mailbox is opened.
+    fn open_test_server(&mut self, ctx: &egui::Context) {
+        let chosen = Chosen {
+            id: TEST_SERVER_ID.into(),
+            key: TEST_SERVER_ID.into(),
+            name: fake_server::NAME.into(),
+        };
+        let connection: SharedConnection = Arc::new(Mutex::new(Box::new(fake_server::FakeServer::new())));
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(fetch(connection, "Inbox", HashMap::new()));
+            ctx.request_repaint();
+        });
+        self.switcher.running = Some((chosen, receiver));
+        self.message = "Hole Mails …".into();
+        self.show_busy("Hole Mails …");
     }
 
     /// The question before open jobs are thrown away by a change.
@@ -303,7 +337,10 @@ impl MailstashApp {
             // A job may have been made while the mails were fetched.
             Ok(_) if !self.session.jobs().is_empty() => self.fail(Level::Warning, JOBS_FIRST),
             Ok(content) => {
-                self.remember_opened(&chosen);
+                // The test server is not a mailbox of the person: the next start must not open it.
+                if chosen.id != TEST_SERVER_ID {
+                    self.remember_opened(&chosen);
+                }
                 self.switcher.opened(chosen, result.connection.clone());
                 self.open_live(result.connection, content);
             }
@@ -417,5 +454,39 @@ mod tests {
         assert!(app.switcher.question.is_some(), "it asks");
         assert_eq!(app.session.jobs().len(), 1, "the jobs stay until the answer");
         assert_eq!(app.session.discard_jobs(), 1);
+    }
+
+    #[test]
+    fn the_test_server_opens_like_a_mailbox_but_is_never_remembered_for_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("verbindung.json");
+        let settings = Settings {
+            accounts: vec![Account {
+                name: "Echt".into(),
+                id: "echt".into(),
+                connector: "microsoft".into(),
+                ..Account::default()
+            }],
+            last_opened: Some("echt".into()),
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let mut app = MailstashApp {
+            connection_path: Some(path),
+            ..MailstashApp::default()
+        };
+        let ctx = egui::Context::default();
+        app.change_to(&ctx, Switch::TestServer);
+        for _ in 0..600 {
+            app.poll_switch(&ctx);
+            if app.live.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.mails.len(), mailstash_connect::BATCH);
+        assert_eq!(app.mailbox_name(), Some("Test-Server"));
+        assert!(app.more_to_load(), "there are more than one batch");
+        assert_eq!(app.saved_settings().last_opened.as_deref(), Some("echt"));
     }
 }
