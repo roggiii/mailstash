@@ -257,6 +257,9 @@ impl Connection for Inbox {
         }
         ids.into_iter()
             .map(|id| {
+                if self.progress.as_ref().is_some_and(|p| p.is_cancelled()) {
+                    return Err("Abgebrochen".to_string());
+                }
                 let mime = if known.contains(&id) {
                     None
                 } else {

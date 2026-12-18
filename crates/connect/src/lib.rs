@@ -122,6 +122,7 @@ pub const BATCH: usize = 50;
 pub struct Progress {
     done: AtomicUsize,
     total: AtomicUsize,
+    cancelled: AtomicBool,
 }
 
 impl Progress {
@@ -132,6 +133,15 @@ impl Progress {
 
     pub fn step(&self) {
         self.done.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Asks the fetch to stop at the next mail; its result is no longer wanted.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
 
     /// `(done, total)`.

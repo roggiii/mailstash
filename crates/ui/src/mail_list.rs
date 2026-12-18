@@ -370,7 +370,7 @@ impl MailstashApp {
         };
         let folders = self.session.folders().unwrap_or_default();
         let mut chosen = self.folder.clone();
-        ui.add_enabled_ui(!self.is_fetching(), |ui| {
+        ui.scope(|ui| {
             ui.horizontal(|ui| {
                 let label = ui.label("Ordner");
                 egui::ComboBox::from_id_salt("work_folder")

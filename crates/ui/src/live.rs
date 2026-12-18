@@ -210,6 +210,10 @@ impl MailstashApp {
     pub(crate) fn work_in(&mut self, folder: String, ctx: &egui::Context) {
         if let Some(live) = &mut self.live {
             live.limit = BATCH;
+            // A fetch of the folder that was left is stopped and its result thrown away.
+            if live.running.take().is_some() {
+                live.progress.cancel();
+            }
         }
         self.folder = folder;
         self.selected = 0;
@@ -387,6 +391,82 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("the fetch did not finish");
+    }
+
+    /// The inbox is slow: its fetch goes on until it is cancelled. The other folder is quick.
+    struct Slow {
+        folder: String,
+        progress: Option<Arc<Progress>>,
+    }
+
+    impl Connection for Slow {
+        fn label(&self) -> String {
+            "Server".into()
+        }
+
+        fn folders(&mut self) -> Result<Vec<String>, String> {
+            Ok(vec!["Inbox".into(), "Archiv".into()])
+        }
+
+        fn move_mail(&mut self, _id: &str, _folder: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn work_in(&mut self, folder: &str) {
+            self.folder = folder.into();
+        }
+
+        fn watch(&mut self, progress: Arc<Progress>) {
+            self.progress = Some(progress);
+        }
+
+        fn fetch(&mut self, _known: &HashSet<String>) -> Result<Vec<Fetched>, String> {
+            if self.folder == "Inbox" {
+                let progress = self.progress.clone().ok_or("no progress")?;
+                for _ in 0..500 {
+                    if progress.is_cancelled() {
+                        return Err("Abgebrochen".into());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                return Err("never cancelled".into());
+            }
+            Ok(vec![Fetched {
+                id: "a".into(),
+                mime: Some(b"Subject: Archiv\r\n\r\ntext".to_vec()),
+            }])
+        }
+    }
+
+    #[test]
+    fn another_folder_can_be_chosen_while_a_slow_fetch_is_running() {
+        let mut app = MailstashApp::default();
+        let first = Fetch {
+            connection: Arc::new(Mutex::new(Box::new(Slow {
+                folder: "Archiv".into(),
+                progress: None,
+            }))),
+            content: Ok(Snapshot {
+                folders: vec!["Inbox".into(), "Archiv".into()],
+                mails: Vec::new(),
+            }),
+        };
+        app.open_live(first.connection, first.content.unwrap());
+        let ctx = egui::Context::default();
+        // The inbox is fetched and hangs on ...
+        app.work_in("Inbox".into(), &ctx);
+        assert!(app.is_fetching());
+        // ... and the person goes to the other folder at once, not after the slow one is done.
+        let started = std::time::Instant::now();
+        app.work_in("Archiv".into(), &ctx);
+        wait_for_fetch(&mut app, &ctx);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "no waiting for the inbox"
+        );
+        let shown: Vec<&str> = app.mails.iter().map(|m| m.subject.as_str()).collect();
+        assert_eq!(shown, ["Archiv"]);
+        assert_eq!(app.folder, "Archiv");
     }
 
     #[test]
