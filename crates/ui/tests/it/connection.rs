@@ -68,6 +68,18 @@ fn the_connection_window_shows_the_rights_and_the_help() {
     h.get_by_label("Zurück").click();
     h.run();
     h.get_by_label("Mail.Read.Shared");
+    // "Speichern" is for changes only; it keeps the window open, "OK" closes it.
+    let save_is_off = |h: &Harness<'_, MailstashApp>| {
+        use egui_kittest::kittest::NodeT;
+        h.get_by_label("Speichern").accesskit_node().is_disabled()
+    };
+    assert!(!save_is_off(&h), "the new mailbox is a change");
+    h.get_by_label("Speichern").click();
+    h.run();
+    h.get_by_label("Rechte testen");
+    assert!(save_is_off(&h), "nothing to save after saving");
+    name(&mut h, "Privat 2");
+    assert!(!save_is_off(&h), "a typed change makes it clickable again");
     h.get_by_label("OK").click();
     h.run();
     assert!(h.query_by_label("Rechte testen").is_none());

@@ -28,6 +28,7 @@ const BOX_HEIGHT: f32 = 30.0;
 const BUTTON_WIDTH: f32 = 142.0;
 
 const NAME_FIRST: &str = "Erst jedem Postfach einen Namen geben";
+const NOTHING_CHANGED: &str = "Nichts geändert";
 
 /// How a test went: what each right gave, or why the sign-in did not work.
 type Outcome = Result<Report, String>;
@@ -51,6 +52,8 @@ enum Pressed {
     Open,
     /// Keeps the changes and closes.
     Ok,
+    /// Keeps the changes and stays open.
+    Save,
     /// Closes without them.
     Cancel,
 }
@@ -69,13 +72,17 @@ pub(crate) struct ConnectionDialog {
     opening: Chosen,
     /// Where sign-ins are kept.
     vault: Arc<dyn Vault>,
+    /// The mailboxes as they were last saved: "Speichern" is for what differs from them.
+    saved: Vec<Account>,
 }
 
 impl ConnectionDialog {
     pub(crate) fn new(path: Option<&PathBuf>) -> Self {
+        let settings: Settings = path.map(|p| Settings::load(p)).unwrap_or_default();
         Self {
             connectors: mailstash_connect::all(),
-            settings: path.map(|p| Settings::load(p)).unwrap_or_default(),
+            saved: settings.accounts.clone(),
+            settings,
             running: None,
             outcome: None,
             reading_help: false,
@@ -83,6 +90,11 @@ impl ConnectionDialog {
             opening: Chosen::default(),
             vault: Arc::new(MemoryVault::default()),
         }
+    }
+
+    /// Whether the mailboxes differ from what was last saved.
+    fn changed(&self) -> bool {
+        self.settings.accounts != self.saved
     }
 
     fn account(&self) -> Option<&Account> {
@@ -385,6 +397,14 @@ impl ConnectionDialog {
             {
                 pressed = Some(Pressed::Ok);
             }
+            let hint = if self.named() { NOTHING_CHANGED } else { NAME_FIRST };
+            if button(ui, self.named() && self.changed(), "Speichern")
+                .on_hover_text("Speichert, das Fenster bleibt offen")
+                .on_disabled_hover_text(hint)
+                .clicked()
+            {
+                pressed = Some(Pressed::Save);
+            }
             let ready = self.running.is_none() && self.account().is_some() && self.named();
             if button(ui, ready, "Postfach öffnen")
                 .on_hover_text("Holt Ordner und neueste Mails. Verschoben wird erst bei „Jobs ausführen“")
@@ -585,9 +605,14 @@ impl MailstashApp {
         };
         if pressed != Pressed::Cancel {
             self.save_connection(&dialog.settings);
+            dialog.saved.clone_from(&dialog.settings.accounts);
         }
         if matches!(pressed, Pressed::Ok | Pressed::Cancel) {
             dialog.stop();
+            return;
+        }
+        if pressed == Pressed::Save {
+            self.connection = Some(dialog);
             return;
         }
         if pressed == Pressed::Open && !self.session.jobs().is_empty() {
