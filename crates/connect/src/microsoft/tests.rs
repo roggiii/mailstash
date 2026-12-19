@@ -23,7 +23,7 @@ impl FakeWeb {
         Self {
             requests: Arc::default(),
             inbox: (200, r#"{"totalItemCount":12,"unreadItemCount":3}"#),
-            scope: "profile openid https://graph.microsoft.com/User.Read Mail.Read.Shared",
+            scope: "profile openid https://graph.microsoft.com/User.Read Mail.Read.Shared Mail.Send Mail.Send.Shared",
         }
     }
 }
@@ -167,6 +167,8 @@ fn a_missing_right_is_named_without_trying_it() {
     web.scope = "profile User.Read";
     let report = run(web.clone(), &values(), "code=a%20code").unwrap();
     assert_eq!(check(&report, "Mail.Read.Shared").note, "Fehlt");
+    assert_eq!(check(&report, "Mail.Send").note, "Fehlt");
+    assert_eq!(check(&report, "Mail.Send.Shared").note, "Fehlt");
     assert!(!web.requests.lock().unwrap().iter().any(|r| r.contains("mailFolders")));
 }
 
@@ -298,7 +300,7 @@ fn opening_fetches_only_the_mails_not_yet_there() {
 #[test]
 fn a_private_account_reads_its_own_mailbox() {
     let mut web = FakeWeb::new();
-    web.scope = "User.Read Mail.Read";
+    web.scope = "User.Read Mail.Read Mail.Send";
     let private = Microsoft::with_web(Arc::new(web.clone())).for_private();
     let report = run_as(private, &values(), "code=a%20code").unwrap();
     assert_eq!(report.checks.len(), PRIVATE_RIGHTS.len());

@@ -1,104 +1,138 @@
 # Mailstash
 
-A desktop tool (Rust, egui) for working through invoice mails: set actions on a mail, choose the
-folder it goes to, and read the positions of its invoice onto an inventory list.
+Ein Desktop-Programm (Rust, egui) zum Abarbeiten von Rechnungsmails aus Microsoft 365, Exchange
+Online und privaten Microsoft-Konten: Aktionen an eine Mail setzen, den Zielordner wählen und die
+Positionen der Rechnung in eine Inventarliste übernehmen.
 
-- Choosing a folder or a forward only plans a job. "Jobs ausführen" does the jobs.
-- An AI can use the program over MCP (Einstellungen → Agenten-Einstellungen, off by default): it reads and
-  shows mails, lets them blink and prepares work, but cannot run the jobs. The server listens on
-  `127.0.0.1:47811` only and asks for the key in `mcp-token.txt`. It can read all mail text.
-- The loaded mails of a server mailbox are kept, not encrypted, in its folder under `postfach/`,
-  so that they are there at the next start and only new ones are fetched.
-- No mail is ever deleted. A server mailbox sends a forward when "Jobs ausführen" is confirmed
-  (it needs `Mail.Send`); test mails and files only get an unsent draft in `ausgang/`.
-- "Jobs ausführen" also keeps the inventory list as a new version in `inventar/` (a PDF and the
-  CSV lines as a text file); the Inventar tab saves one on demand and lists the earlier ones.
-- Changes can be undone (Strg+Z) and redone (Strg+Y) until the jobs are run; a run is final.
-- The mailbox is not connected yet: the only mails are those of the demo mailbox in debug builds.
-- The installed program keeps its log, tags, inventory and settings in `%APPDATA%\Mailstash`; a
-  debug build uses the folder it is started in.
-- Debug builds have a demo mailbox: the folder `demo/`, created with the invented invoices. Einstellungen → Debug
-  (only there in debug builds) loads it again and can simulate an update. Own
-  `.eml` files can be added to it.
-- Real mail stays out of the repository. All mails in `samples/` are invented.
+- Ein gewählter Ordner oder eine Weiterleitung wird nur vorgemerkt. Erst „Jobs ausführen“ erledigt
+  die Jobs.
+- Eine KI kann das Programm über MCP bedienen (Einstellungen → Agenten-Einstellungen, anfangs aus):
+  Sie liest und zeigt Mails, lässt sie blinken und bereitet Arbeit vor, kann die Jobs aber nicht
+  ausführen. Der Server hört nur auf `127.0.0.1:47811` und verlangt den Schlüssel aus
+  `mcp-token.txt`. Er kann alle Mailtexte lesen.
+- Die geladenen Mails eines Postfachs werden unverschlüsselt in seinem Ordner unter `postfach/`
+  aufbewahrt. So sind sie beim nächsten Start gleich da, und nur neue werden geholt.
+- Es wird nie eine Mail gelöscht. Ein Postfach auf dem Server sendet eine Weiterleitung, wenn
+  „Jobs ausführen“ bestätigt wird; gefragt wird bei jedem Lauf, denn Gesendetes lässt sich nicht
+  zurückholen. Testmails und Dateien bekommen nur einen ungesendeten Entwurf in `ausgang/`.
+- Eine Weiterleiten-Aktion hat Adresse, Betreff und eigenen Text. Ein leerer Betreff ergibt „WG: “
+  und den Betreff der Mail; `{Betreff}` steht für diesen Betreff. Der Text steht über der
+  weitergeleiteten Mail, die Aufbau und Anhänge behält.
+- Jedes Postfach hat eigene Jobs, Aktionen, Inventarliste und Versionen. Angelegt und gewechselt
+  werden sie unter „Postfächer“.
+- Eine Ordnerwahl wird mit dem „×“ hinter dem Ordnernamen zurückgenommen oder mit einem zweiten
+  Klick auf den Ordner.
+- „Jobs ausführen“ legt die Inventarliste außerdem als neue Version in `inventar/` ab (ein PDF und
+  die CSV-Zeilen als Textdatei). Der Reiter „Inventar“ speichert eine auf Wunsch und listet die
+  früheren.
+- Änderungen lassen sich rückgängig machen (Strg+Z) und wiederherstellen (Strg+Y), bis die Jobs
+  ausgeführt werden; ein Lauf ist endgültig.
+- Das installierte Programm legt Protokoll, Aktionen, Inventar und Einstellungen in
+  `%APPDATA%\Mailstash` ab; ein Debug-Build in dem Ordner, in dem er gestartet wird.
+- Debug-Builds haben ein Demo-Postfach: den Ordner `demo/` mit erfundenen Rechnungen.
+  Einstellungen → Debug (nur in Debug-Builds) lädt es neu und kann ein Update simulieren. Eigene
+  `.eml`-Dateien lassen sich hinzulegen.
+- Echte Mails bleiben aus dem Repository. Alle Mails in `samples/` sind erfunden.
 
-## AI access (MCP)
+## Postfach verbinden
 
-1. In the app, open Einstellungen → Agenten-Einstellungen and switch on MCP-Server.
-2. Copy the connect command there ("Verbindet Claude Code …") and run it in a terminal:
+„Postfächer“ → „Neues Postfach“. Das Fenster zeigt die Schritte, um die App in Microsoft Entra zu
+registrieren (Firmenkonto) oder für ein privates Konto. Die delegierten Rechte:
+
+| Recht | Firma | Privat | Wofür |
+|---|---|---|---|
+| `User.Read`, `openid`, `profile`, `offline_access` | ja | ja | anmelden und angemeldet bleiben |
+| `Mail.Read.Shared` | ja | – | lesen, auch ein freigegebenes Postfach |
+| `Mail.ReadWrite.Shared` | ja | – | verschieben |
+| `Mail.Read`, `Mail.ReadWrite` | – | ja | lesen und verschieben |
+| `Mail.Send` | ja | ja | aus dem eigenen Postfach weiterleiten |
+| `Mail.Send.Shared` | ja | – | aus einem freigegebenen Postfach weiterleiten |
+
+Für ein freigegebenes Postfach braucht das Konto in Exchange außerdem „Full Access“ darauf und zum
+Weiterleiten „Send as“. „Rechte testen“ zeigt, welche Rechte da sind; der Test liest nur und sendet
+nichts.
+
+## Zugriff für KI (MCP)
+
+1. Im Programm Einstellungen → Agenten-Einstellungen öffnen und den MCP-Server einschalten.
+2. Den Befehl dort kopieren („Verbindet Claude Code …“) und in einem Terminal ausführen:
 
    ```sh
    claude mcp add --transport http mailstash http://127.0.0.1:47811/mcp --header "Authorization: Bearer <key>"
    ```
 
-The command holds the access key: keep it out of the repository and out of chats.
+Der Befehl enthält den Zugangsschlüssel: nicht ins Repository und nicht in Chats geben.
 
-### Claude app (starts Mailstash by itself)
+### Claude-App (startet Mailstash selbst)
 
-Einstellungen → Agenten-Einstellungen → "Mit Claude-App verbinden" adds Mailstash to the Claude app's
-`claude_desktop_config.json` (the old file is kept as `.bak`). Quit the Claude app completely and
-start it again. From then on Claude starts Mailstash when it uses a tool: the entry runs
-`mailstash --mcp`, a window-less stdio door that answers `initialize` and `tools/list` itself,
-starts the program with the MCP server on (`--mcp-on`) when nothing listens, and passes every
-message on to the local server with its key. If Mailstash is already open with the MCP switch off,
-the door says so instead of opening a second copy.
+Einstellungen → Agenten-Einstellungen → „Mit Claude-App verbinden“ trägt Mailstash in die
+`claude_desktop_config.json` der Claude-App ein (die alte Datei bleibt als `.bak`). Die Claude-App
+ganz beenden und neu starten. Von da an startet Claude Mailstash, sobald es ein Werkzeug benutzt:
+Der Eintrag führt `mailstash --mcp` aus, eine Tür über stdio ohne Fenster, die `initialize` und
+`tools/list` selbst beantwortet, das Programm mit eingeschaltetem MCP-Server startet (`--mcp-on`),
+wenn niemand zuhört, und jede Nachricht mit dem Schlüssel an den lokalen Server weitergibt. Ist
+Mailstash schon offen und MCP aus, sagt die Tür das, statt eine zweite Kopie zu öffnen.
 
-A debug build's door works in `target/testlauf`, like `scripts/start.ps1`, so the test files can be
-used from the Claude app too. The button enters the program it is clicked in: click it in the debug
-build to test, and in the installed program to go back. "Verbindung entfernen" takes the entry out again. Only one of the two can be open at a time.
+Die Tür eines Debug-Builds arbeitet in `target/testlauf`, wie `scripts/start.ps1`, damit die
+Testdateien auch aus der Claude-App nutzbar sind. Der Knopf trägt das Programm ein, in dem er
+geklickt wird: zum Testen im Debug-Build klicken und zurück im installierten Programm. „Verbindung
+entfernen“ nimmt den Eintrag wieder heraus. Nur eines der beiden kann gleichzeitig offen sein.
 
-| Purpose | Tools |
+| Zweck | Werkzeuge |
 |---|---|
-| Read | `list_folders`, `list_mails`, `read_mail`, `read_pdf_page`, `list_actions`, `list_jobs`, `list_inventory`, `get_log` |
-| Show | `show_mail`, `open_pdf`, `blink`, `open_tab` |
-| Prepare | `set_action`, `set_folder`, `remove_move` |
-| Inventory | `add_position`, `edit_position`, `strike_position` |
-| History | `undo`, `redo` |
+| Lesen | `list_folders`, `list_mails`, `read_mail`, `read_pdf_page`, `list_actions`, `list_jobs`, `list_inventory`, `get_log` |
+| Zeigen | `show_mail`, `open_pdf`, `blink`, `open_tab` |
+| Vorbereiten | `set_action`, `set_folder`, `remove_move` |
+| Inventar | `add_position`, `edit_position`, `strike_position` |
+| Verlauf | `undo`, `redo` |
 
-What a change sets off:
+Was eine Änderung auslöst:
 
-- There is no tool that runs the jobs. A chosen folder or forward waits for "Jobs ausführen", also
-  when a moved mail is to go back.
-- Setting an inventory action reads the mail's positions onto the list; taking it off removes them.
-- Taking off a forwarding action deletes its draft if one was written and is not sent.
-- A deleted action that is still on a mail can be taken off with `set_action` and `on: false`.
-- `undo` takes back the newest change, whether the AI or the person made it.
-- Prices are net, in cents. `index` counts the positions of one mail from 0.
-- Scanned PDFs have no text: look at them with `read_pdf_page` and enter the positions with
-  `add_position`, then `edit_position` for invoice number and date.
+- Kein Werkzeug führt die Jobs aus. Ein gewählter Ordner oder eine Weiterleitung wartet auf
+  „Jobs ausführen“, auch wenn eine verschobene Mail zurück soll.
+- Eine Inventar-Aktion übernimmt die Positionen der Mail in die Liste; wird sie weggenommen,
+  verschwinden sie.
+- Wird eine Weiterleiten-Aktion weggenommen, wird ihr ungesendeter Entwurf gelöscht. Was ein
+  Postfach auf dem Server gesendet hat, bleibt vermerkt und wird nicht noch einmal gesendet.
+- Eine gelöschte Aktion, die noch an einer Mail hängt, lässt sich mit `set_action` und `on: false`
+  wegnehmen.
+- `undo` nimmt die neueste Änderung zurück, egal ob von der KI oder vom Menschen.
+- Preise sind netto, in Cent. `index` zählt die Positionen einer Mail ab 0.
+- Gescannte PDFs haben keinen Text: mit `read_pdf_page` ansehen, die Positionen mit `add_position`
+  eintragen, dann `edit_position` für Rechnungsnummer und Datum.
 
-## Layout
+## Aufbau
 
-| Path | Contents |
+| Pfad | Inhalt |
 |---|---|
-| `crates/core` | Mail sources, invoice reading, jobs, undo, `Command` and `State`; knows nothing about the UI. Unit tests live in the module. |
-| `crates/connect` | Connections to mail servers, one module per kind behind the `Connector` trait. So far Microsoft 365 (Graph), it tests the rights and reads the newest mails of an inbox; the only change on the server is moving a mail when the jobs are run. |
-| `crates/ui` | The egui interface; its design rules are in `UI-design.md`. `MailstashApp::show` draws into a `Ui`, so tests run without a window. |
-| `crates/ui/tests/it` | Integration tests with `egui_kittest` (one test binary per crate). |
-| `crates/update` | The self-updater (see below). |
-| `apps/mailstash` | The executable app (`main.rs`). `--simulate_mails` starts it on invented mails instead of the mailbox. |
-| `xtask` | `cargo xtask ci` = `fmt --check`, `clippy -D warnings`, `test`; also `keygen` and `update-payload`. |
-| `Packager.toml` | Installer definition for `cargo packager`. |
-| `.github/workflows` | `ci.yml` (Linux, Windows, macOS) and `release.yml` (installers as a draft release). |
+| `crates/core` | Mailquellen, Rechnungen lesen, Jobs, Rückgängig, `Command` und `State`; weiß nichts von der Oberfläche. Unit-Tests liegen im Modul. |
+| `crates/connect` | Verbindungen zu Mailservern, ein Modul je Art hinter dem Trait `Connector`. Bisher Microsoft 365 (Graph): Es testet die Rechte und liest die neuesten Mails eines Posteingangs; beim Ausführen der Jobs verschiebt es und leitet weiter, die einzigen Änderungen auf dem Server. |
+| `crates/ui` | Die egui-Oberfläche; ihre Gestaltungsregeln stehen in `UI-design.md`. `MailstashApp::show` zeichnet in ein `Ui`, so laufen Tests ohne Fenster. |
+| `crates/ui/tests/it` | Integrationstests mit `egui_kittest` (ein Test-Binary je Crate). |
+| `crates/update` | Die Selbstaktualisierung (siehe unten). |
+| `apps/mailstash` | Das Programm (`main.rs`). `--simulate_mails` startet es mit erfundenen Mails statt des Postfachs. |
+| `xtask` | `cargo xtask ci` = `fmt --check`, `clippy -D warnings`, `test`; außerdem `keygen` und `update-payload`. |
+| `Packager.toml` | Definition der Installer für `cargo packager`. |
+| `.github/workflows` | `ci.yml` (Linux, Windows, macOS) und `release.yml` (Installer als Release-Entwurf). |
 
-Rule, as in ArtCraft: the UI changes state only through `Command`. That way a CLI or automation can
-later do everything a window can.
+Regel, wie bei ArtCraft: Die Oberfläche ändert den Zustand nur über `Command`. So kann eine
+Kommandozeile oder Automatisierung später alles, was ein Fenster kann.
 
-## Development
+## Entwicklung
 
-Requires Rust (<https://rustup.rs>). On Linux you also need
+Benötigt Rust (<https://rustup.rs>). Unter Linux außerdem
 `libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev libgtk-3-dev`.
-On Windows you need the Visual Studio Build Tools with the C++ workload.
+Unter Windows die Visual Studio Build Tools mit dem C++-Workload.
 
 ```sh
-cargo run -p mailstash        # start the app
-cargo test --workspace        # tests
-cargo xtask ci                # all checks, same as CI
-scripts\check.cmd             # Windows: format, lint, test; short output
-scripts\start.cmd             # Windows: build and start in target\testlauf (-Simulate, -NoBuild)
+cargo run -p mailstash        # Programm starten
+cargo test --workspace        # Tests
+cargo xtask ci                # alle Prüfungen, wie in der CI
+scripts\check.cmd             # Windows: Format, Lint, Tests; kurze Ausgabe
+scripts\start.cmd             # Windows: bauen und in target\testlauf starten (-Simulate, -NoBuild)
 ```
 
-## Building installers
+## Installer bauen
 
 ```sh
 cargo install cargo-packager --locked
@@ -106,43 +140,46 @@ cargo build --release -p mailstash
 cargo packager --release
 ```
 
-Output in `dist/`: Windows `setup.exe` and `.msi`, macOS `.dmg`, Linux `.deb` and `.AppImage`.
-A release is created by pushing a tag: `git tag v0.1.2 && git push --tags`. `release.yml` builds
-the platforms listed in its matrix (Windows only for now) and creates a **draft** release that you
-publish yourself. The `identifier` in `Packager.toml` is `io.github.roggiii.mailstash`; do not
-change it once users have installed the app.
+Ergebnis in `dist/`: unter Windows `setup.exe` und `.msi`, unter macOS `.dmg`, unter Linux `.deb`
+und `.AppImage`. Ein Release entsteht durch das Pushen eines Tags:
+`git tag v0.1.2 && git push --tags`. `release.yml` baut die Plattformen aus seiner Matrix (vorerst
+nur Windows) und legt einen Release-**Entwurf** an, den man selbst veröffentlicht. Der `identifier`
+in `Packager.toml` ist `io.github.roggiii.mailstash`; nicht mehr ändern, sobald jemand das Programm
+installiert hat.
 
-## Automatic updates (own code, `crates/update`)
+## Automatische Updates (eigener Code, `crates/update`)
 
-On start (can be switched off) the app checks the GitHub releases, opens a window that offers the
-new version, shows the download progress and replaces itself after one click. Security:
+Beim Start (abschaltbar) prüft das Programm die GitHub-Releases, öffnet ein Fenster mit der neuen
+Version, zeigt den Fortschritt beim Herunterladen und ersetzt sich nach einem Klick selbst.
+Sicherheit:
 
-- HTTPS only, to `api.github.com`, `github.com/<repo>/releases/download/` and GitHub's download hosts.
-- Every update package must be signed with **Ed25519** (file name and contents). The public key is
-  built into the app. A wrong key, changed bytes or a renamed old package are rejected. No downgrades,
-  no pre-releases, no drafts.
-- The release workflow fails if the signing key is missing: no release without a signature.
+- Nur HTTPS, zu `api.github.com`, `github.com/<repo>/releases/download/` und den Download-Servern von
+  GitHub.
+- Jedes Update-Paket muss mit **Ed25519** signiert sein (Dateiname und Inhalt). Der öffentliche
+  Schlüssel ist ins Programm eingebaut. Falscher Schlüssel, geänderte Bytes oder ein umbenanntes
+  altes Paket werden abgelehnt. Keine Downgrades, keine Vorabversionen, keine Entwürfe.
+- Der Release-Workflow schlägt fehl, wenn der Signaturschlüssel fehlt: kein Release ohne Signatur.
 
-One-time setup:
+Einmalige Einrichtung:
 
-1. Set `UPDATE_REPO` in `crates/core/src/lib.rs` to your repository (`owner/name`).
-2. Run `cargo xtask keygen <file outside the repo>`, put the printed public key into
-   `UPDATE_PUBLIC_KEY`, and store the file's contents as the GitHub secret `MAILSTASH_UPDATE_KEY`.
-   The private key never belongs in the repo.
-3. Push a tag, check the draft, publish it. Only published releases are offered to users.
+1. `UPDATE_REPO` in `crates/core/src/lib.rs` auf das eigene Repository setzen (`owner/name`).
+2. `cargo xtask keygen <Datei außerhalb des Repos>` ausführen, den ausgegebenen öffentlichen
+   Schlüssel in `UPDATE_PUBLIC_KEY` eintragen und den Inhalt der Datei als GitHub-Secret
+   `MAILSTASH_UPDATE_KEY` speichern. Der private Schlüssel gehört nie ins Repository.
+3. Tag pushen, den Entwurf prüfen, veröffentlichen. Angeboten werden nur veröffentlichte Releases.
 
-While the repo or key is not set, updates stay off and the app says so.
+Solange Repository oder Schlüssel nicht gesetzt sind, bleiben Updates aus, und das Programm sagt das.
 
-## Operating-system signing (certificates)
+## Signieren für das Betriebssystem (Zertifikate)
 
-- **Windows:** set the secrets `WINDOWS_CERT_PFX_BASE64` and `WINDOWS_CERT_PASSWORD`; `release.yml`
-  then signs the EXE before packaging. Without them the run prints a warning and SmartScreen warns
-  users during installation.
-- **macOS:** Developer ID signing and notarization are not built in yet. The update has to deliver a
-  complete signed `.app` there, because replacing only the executable would break the bundle's
-  signature. Until then the macOS update path is untested.
+- **Windows:** die Secrets `WINDOWS_CERT_PFX_BASE64` und `WINDOWS_CERT_PASSWORD` setzen;
+  `release.yml` signiert dann die EXE vor dem Verpacken. Ohne sie gibt der Lauf eine Warnung aus,
+  und SmartScreen warnt bei der Installation.
+- **macOS:** Developer-ID-Signatur und Notarisierung sind noch nicht eingebaut. Das Update muss dort
+  eine vollständige signierte `.app` liefern, weil das Ersetzen der Programmdatei allein die
+  Signatur des Bundles bricht. Bis dahin ist der Update-Weg unter macOS ungetestet.
 
-## Still open
+## Noch offen
 
-Linux and macOS installers (their `cargo packager` configuration is untested and the jobs are
-disabled in `release.yml`), OS code-signing certificates, and macOS notarization.
+Installer für Linux und macOS (ihre Konfiguration für `cargo packager` ist ungetestet, die Jobs sind
+in `release.yml` abgeschaltet), Code-Signing-Zertifikate und die Notarisierung unter macOS.

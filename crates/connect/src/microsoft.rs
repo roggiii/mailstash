@@ -28,14 +28,16 @@ use loopback::{Listeners, encode};
 
 const LOGIN: &str = "https://login.microsoftonline.com";
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
-/// What the test asks for: reading only.
-const SCOPES: &str = "openid profile offline_access User.Read Mail.Read.Shared";
+/// What the test asks for: reading, and the right to send, so that it can tell whether that one is
+/// there. The test itself only reads.
+const SCOPES: &str = "openid profile offline_access User.Read Mail.Read.Shared Mail.Send Mail.Send.Shared";
 /// A private account has no shared mailboxes: it reads its own.
-const PERSONAL_SCOPES: &str = "openid profile offline_access User.Read Mail.Read";
+const PERSONAL_SCOPES: &str = "openid profile offline_access User.Read Mail.Read Mail.Send";
 /// Stands in the sign-in address for the directory of private accounts (outlook.com, hotmail).
 const PERSONAL: &str = "consumers";
-/// What opening asks for: the same, and moving and sending mails.
-const OPEN_SCOPES: &str = "openid profile offline_access User.Read Mail.ReadWrite.Shared Mail.Send.Shared";
+/// What opening asks for: moving and sending mails. Sending from the own mailbox needs `Mail.Send`,
+/// from a shared one `Mail.Send.Shared`.
+const OPEN_SCOPES: &str = "openid profile offline_access User.Read Mail.ReadWrite.Shared Mail.Send Mail.Send.Shared";
 const PERSONAL_OPEN_SCOPES: &str = "openid profile offline_access User.Read Mail.ReadWrite Mail.Send";
 
 const FIELDS: [Field; 3] = [
@@ -461,6 +463,8 @@ impl Microsoft {
                 "offline_access" => granted(token.refresh.is_some()),
                 "Mail.Read.Shared" if !account.personal() => self.check_read(account, token),
                 "Mail.Read" if account.personal() => self.check_read(account, token),
+                "Mail.Send" => granted(token.has(right.name)),
+                "Mail.Send.Shared" if !account.personal() => granted(token.has(right.name)),
                 _ => unneeded(token.has(right.name)),
             };
             report.checks.push(Check {
