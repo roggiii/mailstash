@@ -40,6 +40,10 @@ starts the program with the MCP server on (`--mcp-on`) when nothing listens, and
 message on to the local server with its key. If Mailstash is already open with the MCP switch off,
 the door says so instead of opening a second copy.
 
+A debug build's door works in `target/testlauf`, like `scripts/start.ps1`, so the test files can be
+used from the Claude app too. The button enters the program it is clicked in: click it in the debug
+build to test, and in the installed program to go back. Only one of the two can be open at a time.
+
 | Purpose | Tools |
 |---|---|
 | Read | `list_folders`, `list_mails`, `read_mail`, `read_pdf_page`, `list_actions`, `list_jobs`, `list_inventory`, `get_log` |

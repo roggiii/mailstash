@@ -219,3 +219,16 @@ fn the_github_link_stands_in_the_title_bar_left_of_the_window_buttons() {
     h.run();
     assert!(h.query_by_label("GitHub").is_none());
 }
+
+/// A window that was closed while minimised comes back this small.
+#[test]
+fn a_tiny_window_is_drawn_without_a_crash() {
+    for tab in [Tab::Mailbox, Tab::Inventory, Tab::Jobs, Tab::Actions, Tab::Log] {
+        let mut app = MailstashApp::default();
+        app.tab = tab;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(158.0, 26.0))
+            .build_ui_state(|ui, app: &mut MailstashApp| app.show(ui), app);
+        h.run_steps(3);
+    }
+}

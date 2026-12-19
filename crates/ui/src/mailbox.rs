@@ -105,7 +105,8 @@ impl MailstashApp {
             (FOLDER_WIDTH, MIN_COLUMN)
         };
         let fixed = folder_width + 4.0 * gap + COLUMN_GRIP;
-        let list_width = MAIL_LIST_WIDTH.min(total - 2.0 * min_column - fixed);
+        // Never below nothing: a window can come back tiny, and a negative width is a crash.
+        let list_width = MAIL_LIST_WIDTH.min(total - 2.0 * min_column - fixed).max(0.0);
         // Between the preview and the inventory column sits a grip the width of a few pixels.
         let rest = (total - list_width - fixed).max(2.0 * min_column);
         let preview_width = (rest * self.column_split).clamp(min_column, rest - min_column);

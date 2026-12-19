@@ -657,6 +657,7 @@ impl eframe::App for MailstashApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        restore_lost_window(ui.ctx());
         if self.own_title_bar {
             egui::Panel::top("title_bar")
                 .frame(egui::Frame::NONE)
@@ -669,5 +670,24 @@ impl eframe::App for MailstashApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(STORAGE_KEY, self.state.to_json());
+    }
+}
+
+/// A window that was closed while minimised is remembered as tiny and far off the screen. It is
+/// put back to a usable size and place.
+fn restore_lost_window(ctx: &egui::Context) {
+    let (inner, outer, minimized) = ctx.input(|i| {
+        let viewport = i.viewport();
+        (viewport.inner_rect, viewport.outer_rect, viewport.minimized)
+    });
+    if minimized == Some(true) {
+        return;
+    }
+    // The smallest size the window can be dragged to is 640 x 500: well below that it is broken.
+    if inner.is_some_and(|r| r.width() < 320.0 || r.height() < 240.0) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1400.0, 860.0)));
+    }
+    if outer.is_some_and(|r| r.left() < -10_000.0 || r.top() < -10_000.0) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(80.0, 60.0)));
     }
 }

@@ -30,6 +30,13 @@ fn main() -> eframe::Result {
 
     // `--mcp`: no window, a stdio door to the MCP server for clients that start servers as programs.
     if std::env::args().any(|arg| arg == "--mcp") {
+        // A client starts the door in any folder. A debug build then uses the folder of
+        // `scripts/start.ps1`, so that both see the same key and the same test files.
+        if cfg!(debug_assertions)
+            && let Err(err) = enter_test_dir()
+        {
+            eprintln!("mailstash: the test folder cannot be used: {err}");
+        }
         mcp_bridge::run();
         return Ok(());
     }
@@ -86,6 +93,18 @@ fn data_dir() -> Option<PathBuf> {
 
 fn enter_data_dir() -> std::io::Result<()> {
     let dir = data_dir().ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(&dir)?;
+    std::env::set_current_dir(dir)
+}
+
+/// `target/testlauf`, next to the folder of a debug build's program.
+fn enter_test_dir() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let target = exe
+        .parent()
+        .and_then(|dir| dir.parent())
+        .ok_or(std::io::ErrorKind::NotFound)?;
+    let dir = target.join("testlauf");
     std::fs::create_dir_all(&dir)?;
     std::env::set_current_dir(dir)
 }
