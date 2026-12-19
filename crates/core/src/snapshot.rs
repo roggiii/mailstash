@@ -57,6 +57,12 @@ impl MailBackend for SnapshotBackend {
         self.mover.is_some()
     }
 
+    /// A mailbox that is written to also sends. The window does that over the connection, in the
+    /// background: [`MailBackend::forward`] is not used for it.
+    fn sends(&self) -> bool {
+        self.mover.is_some()
+    }
+
     fn folders(&self) -> Result<Vec<String>, MailError> {
         Ok(self.snapshot().folders.clone())
     }

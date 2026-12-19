@@ -3,7 +3,7 @@
 //! The person signs in in their browser (authorisation code with PKCE, no client secret); the
 //! browser hands the code back to a listener on this computer. The tokens live only as long as the
 //! connection; who wants to stay signed in has the refresh token kept in the [`Vault`](crate::Vault).
-//! Apart from moving a mail, only `GET` is sent to Graph.
+//! Apart from moving and forwarding a mail, only `GET` is sent to Graph.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,15 +28,15 @@ use loopback::{Listeners, encode};
 
 const LOGIN: &str = "https://login.microsoftonline.com";
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
-/// What the test asks for: reading only. Sending is never asked for.
+/// What the test asks for: reading only.
 const SCOPES: &str = "openid profile offline_access User.Read Mail.Read.Shared";
 /// A private account has no shared mailboxes: it reads its own.
 const PERSONAL_SCOPES: &str = "openid profile offline_access User.Read Mail.Read";
 /// Stands in the sign-in address for the directory of private accounts (outlook.com, hotmail).
 const PERSONAL: &str = "consumers";
-/// What opening asks for: the same, and moving mails.
-const OPEN_SCOPES: &str = "openid profile offline_access User.Read Mail.ReadWrite.Shared";
-const PERSONAL_OPEN_SCOPES: &str = "openid profile offline_access User.Read Mail.ReadWrite";
+/// What opening asks for: the same, and moving and sending mails.
+const OPEN_SCOPES: &str = "openid profile offline_access User.Read Mail.ReadWrite.Shared Mail.Send.Shared";
+const PERSONAL_OPEN_SCOPES: &str = "openid profile offline_access User.Read Mail.ReadWrite Mail.Send";
 
 const FIELDS: [Field; 3] = [
     Field {
@@ -109,7 +109,7 @@ const PRIVATE_FIELDS: [Field; 1] = [Field {
     hint: "00000000-0000-0000-0000-000000000000",
 }];
 
-const PRIVATE_RIGHTS: [Right; 6] = [
+const PRIVATE_RIGHTS: [Right; 7] = [
     Right {
         name: "User.Read",
         purpose: "Anmelden und eigenes Profil lesen",
@@ -134,18 +134,23 @@ const PRIVATE_RIGHTS: [Right; 6] = [
         name: "Mail.ReadWrite",
         purpose: "Eigene Mails verschieben",
     },
+    Right {
+        name: "Mail.Send",
+        purpose: "Weiterleitungen senden",
+    },
 ];
 
 /// Status and body of an answer.
 type Answer = Result<(u16, String), String>;
 
-/// The two requests the connector makes. A trait so tests run without a network.
+/// The requests the connector makes. A trait so tests run without a network.
 pub trait Web: Send + Sync {
     fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Answer;
     fn get(&self, url: &str, token: &str) -> Answer;
     /// Like `get`, for a body that is not text: a whole mail.
     fn get_bytes(&self, url: &str, token: &str) -> Result<(u16, Vec<u8>), String>;
     fn post_json(&self, url: &str, token: &str, body: &str) -> Result<(u16, Vec<u8>), String>;
+    fn patch_json(&self, url: &str, token: &str, body: &str) -> Result<(u16, Vec<u8>), String>;
 }
 
 /// Ids that stay when a mail is moved: tags and log hang on them.
@@ -178,6 +183,24 @@ impl UreqWeb {
     }
 }
 
+impl UreqWeb {
+    fn send_json(
+        call: ureq::RequestBuilder<ureq::typestate::WithBody>,
+        token: &str,
+        body: &str,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let bearer = format!("Bearer {token}");
+        let call = call
+            .header("Authorization", &bearer)
+            .header("Prefer", PREFER)
+            .header("Content-Type", "application/json");
+        let mut response = call.send(body).map_err(|e| format!("Keine Verbindung: {e}"))?;
+        let status = response.status().as_u16();
+        let answer = response.body_mut().with_config().limit(MAX_MAIL).read_to_vec();
+        Ok((status, answer.map_err(|e| format!("Antwort nicht lesbar: {e}"))?))
+    }
+}
+
 impl Web for UreqWeb {
     fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Answer {
         Self::answer(self.0.post(url).send_form(form.iter().copied()))
@@ -195,17 +218,11 @@ impl Web for UreqWeb {
     }
 
     fn post_json(&self, url: &str, token: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
-        let bearer = format!("Bearer {token}");
-        let call = self
-            .0
-            .post(url)
-            .header("Authorization", &bearer)
-            .header("Prefer", PREFER)
-            .header("Content-Type", "application/json");
-        let mut response = call.send(body).map_err(|e| format!("Keine Verbindung: {e}"))?;
-        let status = response.status().as_u16();
-        let answer = response.body_mut().with_config().limit(MAX_MAIL).read_to_vec();
-        Ok((status, answer.map_err(|e| format!("Antwort nicht lesbar: {e}"))?))
+        Self::send_json(self.0.post(url), token, body)
+    }
+
+    fn patch_json(&self, url: &str, token: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
+        Self::send_json(self.0.patch(url), token, body)
     }
 
     fn get_bytes(&self, url: &str, token: &str) -> Result<(u16, Vec<u8>), String> {

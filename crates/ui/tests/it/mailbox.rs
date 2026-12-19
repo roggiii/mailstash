@@ -188,6 +188,27 @@ fn one_click_in_the_folder_column_sends_the_mail_there_and_keeps_it_selected() {
 }
 
 #[test]
+fn the_chosen_folder_is_taken_back_by_its_cross_or_a_second_click() {
+    let mut app = MailstashApp::default();
+    app.use_folders(&["Flyer"]);
+    app.reload();
+    let subject = app.mails[0].subject.clone();
+    let mut h = harness_for(app);
+    h.run();
+    h.get_by_label("Verschieben nach Flyer").click();
+    h.run();
+    assert_eq!(h.state().session.jobs().len(), 1);
+    h.get_by_label("Verschieben nach Flyer").click();
+    h.run();
+    assert!(h.state().session.jobs().is_empty(), "the second click takes it back");
+    h.get_by_label("Verschieben nach Flyer").click();
+    h.run();
+    h.get_by_label(&format!("Ordnerwahl entfernen: {subject}")).click();
+    h.run();
+    assert!(h.state().session.jobs().is_empty(), "the cross takes it back");
+}
+
+#[test]
 fn the_folder_list_comes_from_a_file_that_is_read_again_on_synchronising() {
     let path = std::env::temp_dir().join(format!("mailstash-ordner-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&path);

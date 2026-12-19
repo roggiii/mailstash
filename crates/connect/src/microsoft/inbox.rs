@@ -1,5 +1,5 @@
-//! The opened mailbox: lists folders and the inbox, fetches mails as MIME and moves them. Apart
-//! from moving and renewing the token only `GET`.
+//! The opened mailbox: lists folders and the inbox, fetches mails as MIME, moves and forwards them.
+//! Apart from those two and renewing the token only `GET`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -155,7 +155,90 @@ fn reason(body: &[u8]) -> String {
     }
 }
 
+impl Inbox {
+    /// A request that changes something; an expired token is renewed once.
+    fn write(&mut self, url: &str, body: &str, patch: bool) -> Result<(u16, Vec<u8>), String> {
+        let send = |inbox: &Self| {
+            if patch {
+                inbox.web.patch_json(url, &inbox.token.access, body)
+            } else {
+                inbox.web.post_json(url, &inbox.token.access, body)
+            }
+        };
+        let answer = send(self)?;
+        if answer.0 != 401 {
+            return Ok(answer);
+        }
+        self.renew()?;
+        send(self)
+    }
+}
+
+/// `text` as HTML: nothing in it is read as a tag.
+fn as_html(text: &str) -> String {
+    let safe = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<div>{}</div><br>", safe.replace("\r\n", "\n").replace('\n', "<br>"))
+}
+
+/// The body of a draft with `text` on top of it.
+fn with_text(draft: &Value, text: &str) -> Value {
+    let content = draft["body"]["content"].as_str().unwrap_or_default();
+    let html = draft["body"]["contentType"]
+        .as_str()
+        .is_some_and(|t| t.eq_ignore_ascii_case("html"));
+    let content = if html {
+        // Inside the body of the page, when it has one.
+        let start = content.to_ascii_lowercase().find("<body");
+        let at = start.and_then(|s| content[s..].find('>').map(|end| s + end + 1));
+        let (head, rest) = content.split_at(at.unwrap_or(0));
+        format!("{head}{}{rest}", as_html(text))
+    } else {
+        format!("{text}\n\n{content}")
+    };
+    serde_json::json!({ "body": { "contentType": if html { "html" } else { "text" }, "content": content } })
+}
+
 impl Connection for Inbox {
+    /// Microsoft makes the forward, as Outlook does, as a draft; the words go into it, and it is
+    /// sent. When that fails the draft stays in the drafts folder.
+    fn forward(&mut self, id: &str, to: &str, subject: &str, text: &str) -> Result<(), String> {
+        let message = serde_json::json!({
+            "toRecipients": [{ "emailAddress": { "address": to } }],
+            "subject": subject,
+        });
+        let url = format!("{}/messages/{}/createForward", self.root, encode(id));
+        let body = serde_json::json!({ "message": message }).to_string();
+        let (status, answer) = self.write(&url, &body, false)?;
+        if status != 201 {
+            return Err(format!(
+                "Weiterleitung nicht angelegt: HTTP {status}{}",
+                reason(&answer)
+            ));
+        }
+        let draft: Value = serde_json::from_slice(&answer).unwrap_or_default();
+        let draft_id = draft["id"].as_str().ok_or("Entwurf nicht lesbar")?;
+        let url = format!("{}/messages/{}", self.root, encode(draft_id));
+        let left = "der Entwurf liegt in „Entwürfe“";
+        if !text.trim().is_empty() {
+            let body = with_text(&draft, text.trim_end()).to_string();
+            let (status, answer) = self.write(&url, &body, true)?;
+            if status != 200 {
+                return Err(format!(
+                    "Text nicht eingefügt, {left}: HTTP {status}{}",
+                    reason(&answer)
+                ));
+            }
+        }
+        // Without an answer it may or may not be on its way.
+        let (status, answer) = self
+            .write(&format!("{url}/send"), "{}", false)
+            .map_err(|e| format!("Unklar, ob gesendet (in „Gesendete Elemente“ nachsehen): {e}"))?;
+        if status != 202 {
+            return Err(format!("Nicht gesendet, {left}: HTTP {status}{}", reason(&answer)));
+        }
+        Ok(())
+    }
+
     fn move_mail(&mut self, id: &str, folder: &str) -> Result<(), String> {
         let target = self
             .ids
@@ -253,7 +336,7 @@ impl Connection for Inbox {
             .filter_map(|m| m["id"].as_str().map(str::to_string))
             .collect();
         if let Some(progress) = &self.progress {
-            progress.set_total(ids.len());
+            progress.set_total(ids.iter().filter(|id| !known.contains(*id)).count());
         }
         ids.into_iter()
             .map(|id| {
@@ -264,11 +347,12 @@ impl Connection for Inbox {
                     None
                 } else {
                     let url = format!("{user}/messages/{}/$value", encode(&id));
-                    Some(self.get("Inhalt einer Mail", &url)?)
+                    let body = self.get("Inhalt einer Mail", &url)?;
+                    if let Some(progress) = &self.progress {
+                        progress.step();
+                    }
+                    Some(body)
                 };
-                if let Some(progress) = &self.progress {
-                    progress.step();
-                }
                 Ok(Fetched { id, mime })
             })
             .collect()

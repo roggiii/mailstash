@@ -17,6 +17,7 @@ use mailstash_update::{Config, Status, Updater, UreqHttp};
 use std::collections::BTreeMap;
 
 mod actions_tab;
+mod agent_settings;
 mod claude_app;
 mod connection;
 #[cfg(debug_assertions)]
@@ -31,6 +32,7 @@ mod job_run;
 mod jobs_tab;
 mod live;
 mod log_tab;
+mod mail_cache;
 mod mail_list;
 mod mailbox;
 pub mod mascot;
@@ -73,7 +75,7 @@ const TAGS_FILE: &str = "tags.json";
 const LAYOUT_FILE: &str = "ansicht.json";
 /// The inventory list, kept between runs.
 const INVENTORY_FILE: &str = "inventar.json";
-/// The person's actions (names, colours, what they do).
+/// The person's actions (names, colours, what they do); each mailbox has its own.
 const ACTIONS_FILE: &str = "aktionen.json";
 /// How the mailbox is reached: no password, no token.
 const CONNECTION_FILE: &str = "verbindung.json";
@@ -126,7 +128,8 @@ const COLUMN_GRIP: f32 = 8.0;
 /// The least width of the preview and of the inventory column.
 const MIN_COLUMN: f32 = 160.0;
 
-/// The width of the folder column; in a narrow window it and the other columns take less.
+/// The width of the folder column until the person drags it; in a narrow window it and the other
+/// columns take less.
 const FOLDER_WIDTH: f32 = 190.0;
 const NARROW_FOLDER_WIDTH: f32 = 130.0;
 
@@ -201,6 +204,8 @@ pub struct MailstashApp {
     pub split: f32,
     /// How much of the width right of the list the mail preview takes (the rest is the inventory).
     pub column_split: f32,
+    /// How wide the folder column is, as the person dragged it; a narrow window shows less.
+    pub folder_width: f32,
     /// Where the position of the two dividers is kept between runs (none in tests).
     layout_path: Option<std::path::PathBuf>,
     /// The question before jobs are run on a production mailbox is open.
@@ -229,6 +234,7 @@ pub struct MailstashApp {
     /// How long the mark blinks when something outside asked for it; `None` for the program's own.
     flash_seconds: Option<f64>,
     mcp_server: Option<McpServer>,
+    agent_settings_open: bool,
     /// Where the PDF versions of the inventory are kept (none in tests).
     pdf_dir: Option<std::path::PathBuf>,
     /// Opens a file outside the program.
@@ -264,6 +270,8 @@ pub struct MailstashApp {
     vault: Arc<dyn mailstash_connect::Vault>,
     /// The server mailbox while it is open.
     live: Option<Live>,
+    /// Where the folders of the server mailboxes lie, for keeping their mails (none in tests).
+    cache_root: Option<std::path::PathBuf>,
     /// Where the connection is saved (none in tests).
     connection_path: Option<std::path::PathBuf>,
     /// The inventory rows as they were before the correction that is being typed; logged when done.
@@ -301,6 +309,7 @@ impl Default for MailstashApp {
             row_width: MAIL_LIST_WIDTH - 20.0,
             split: 0.5,
             column_split: 0.5,
+            folder_width: FOLDER_WIDTH,
             keep_files: false,
             confirm_run: false,
             moved: Moved::default(),
@@ -308,6 +317,7 @@ impl Default for MailstashApp {
             flash: None,
             flash_seconds: None,
             mcp_server: None,
+            agent_settings_open: false,
             pdf_dir: None,
             opener: log_tab::open_with_system,
             mcp_failed: false,
@@ -333,6 +343,7 @@ impl Default for MailstashApp {
             vault: Arc::new(mailstash_connect::MemoryVault::default()),
             connection_path: None,
             live: None,
+            cache_root: None,
             edit_before: None,
             layout_path: None,
             textures: HashMap::new(),
@@ -381,6 +392,8 @@ impl MailstashApp {
         app.load_folders(std::path::Path::new(FOLDERS_FILE), cfg!(debug_assertions));
         app.layout_path = Some(LAYOUT_FILE.into());
         app.connection_path = Some(CONNECTION_FILE.into());
+        // The working directory.
+        app.cache_root = Some(std::path::PathBuf::new());
         app.vault = Arc::new(mailstash_connect::SystemVault);
         app.reopen = true;
         app.use_pdf_folder(inventory_versions::PDF_DIR);
@@ -393,7 +406,7 @@ impl MailstashApp {
         }
         if set_up {
             app.session = Session::new(Box::new(MockBackend::new(&["Inbox"], Vec::new())));
-            app.message = "Postfach öffnen: Einstellungen › Postfach-Verbindung".into();
+            app.message = "Postfach öffnen: Einstellungen › Postfächer".into();
         }
         app.reload();
         app
@@ -474,8 +487,9 @@ impl MailstashApp {
         }
     }
 
-    /// Shows another source. Tags, inventory, log and drafts are kept in `dir` ("" is the working
-    /// directory); the actions are the same for every source.
+    /// Shows another source. Everything about it (actions, tags, inventory and its saved versions,
+    /// log, drafts) is kept in `dir` ("" is the working directory), so open jobs are there again
+    /// when the source is shown again.
     fn start_session(&mut self, backend: Box<dyn MailBackend>, dir: &str, name: &str) {
         let dir = std::path::Path::new(dir);
         self.session = if self.keep_files {
@@ -484,12 +498,16 @@ impl MailstashApp {
             {
                 self.fail(Level::Error, format!("Ordner {} nicht angelegt: {err}", dir.display()));
             }
+            take_over_shared_actions(dir);
+            if self.pdf_dir.is_some() {
+                self.pdf_dir = Some(dir.join(inventory_versions::PDF_DIR));
+            }
             Session::new(backend)
                 .with_log_file(dir.join(LOG_FILE))
                 .with_text_log(dir.join(TEXT_LOG_FILE), log_line)
                 .with_tags_file(dir.join(TAGS_FILE))
                 .with_inventory_file(dir.join(INVENTORY_FILE))
-                .with_actions_file(ACTIONS_FILE)
+                .with_actions_file(dir.join(ACTIONS_FILE))
                 .with_outbox(dir.join(OUTBOX))
         } else {
             let mut session = Session::new(backend);
@@ -512,6 +530,12 @@ impl MailstashApp {
         self.action_dialog = None;
         self.delete_question = None;
         self.edit_before = None;
+        // Nothing typed or asked about in the source before belongs to this one.
+        self.price_buffers.clear();
+        self.quantity_buffers.clear();
+        self.moved = Moved::default();
+        self.unfiled_warning = None;
+        self.flash = None;
         self.session.event(format!("Geöffnet: {name}"), None);
         self.message = format!("Geöffnet: {name}");
         self.reload();
@@ -665,11 +689,25 @@ impl eframe::App for MailstashApp {
                 .show(ui, |ui| self.show_title_bar(ui));
         }
         egui::CentralPanel::default().show(ui, |ui| self.show(ui));
+        if self.own_title_bar {
+            shell::resize_edges(ui.ctx());
+        }
         mascot::show(ui.ctx());
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(STORAGE_KEY, self.state.to_json());
+    }
+}
+
+/// Up to version 0.5 all mailboxes had one list of actions in the working directory. A mailbox
+/// that was used then starts with a copy of it; a new one starts with the standard actions.
+fn take_over_shared_actions(dir: &std::path::Path) {
+    let own = dir.join(ACTIONS_FILE);
+    let used = dir.join(LOG_FILE).exists() || dir.join(TAGS_FILE).exists();
+    if used && !own.exists() {
+        // Without the copy the mailbox shows the standard actions; the shared file stays.
+        let _ = std::fs::copy(ACTIONS_FILE, own);
     }
 }
 
@@ -689,5 +727,49 @@ fn restore_lost_window(ctx: &egui::Context) {
     }
     if outer.is_some_and(|r| r.left() < -10_000.0 || r.top() < -10_000.0) {
         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(80.0, 60.0)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source() -> Box<dyn MailBackend> {
+        let mail = Mail {
+            id: "1".into(),
+            folder: "Inbox".into(),
+            subject: "Rechnung".into(),
+            ..Mail::default()
+        };
+        Box::new(MockBackend::new(&["Inbox", "Ablage"], vec![mail]))
+    }
+
+    #[test]
+    fn every_mailbox_keeps_its_own_jobs_actions_and_inventory_versions() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (root.path().join("a"), root.path().join("b"));
+        let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+        let mut app = MailstashApp {
+            keep_files: true,
+            ..MailstashApp::default()
+        };
+        app.use_pdf_folder(inventory_versions::PDF_DIR);
+        app.start_session(source(), a, "A");
+        let standard = app.session.actions.clone();
+        let mut own = standard.clone();
+        own[0].name = "Nur in A".into();
+        app.session.set_actions(own, &[]).unwrap();
+        let mail = app.mails[0].clone();
+        app.session.act(&mail, Action::MoveTo("Ablage".into())).unwrap();
+
+        app.start_session(source(), b, "B");
+        assert!(app.session.jobs().is_empty());
+        assert_eq!(app.session.actions, standard);
+        assert_eq!(app.pdf_dir, Some(std::path::Path::new(b).join("inventar")));
+
+        app.start_session(source(), a, "A");
+        assert_eq!(app.session.jobs().len(), 1, "the job is there again");
+        assert_eq!(app.session.actions[0].name, "Nur in A");
+        assert_eq!(app.pdf_dir, Some(std::path::Path::new(a).join("inventar")));
     }
 }

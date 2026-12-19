@@ -31,37 +31,59 @@ pub(crate) fn edit_action(ui: &mut egui::Ui, action: &mut ActionDef) {
         Effect::Forward { .. } => "weiterleiten",
         Effect::Inventory => "ins Inventar",
     };
-    egui::Grid::new("action")
-        .num_columns(2)
-        .spacing([14.0, 10.0])
-        .show(ui, |ui| {
-            let title = ui.label("Name").id;
-            ui.horizontal(|ui| {
-                ui.color_edit_button_srgb(&mut action.color);
-                ui.add(egui::TextEdit::singleline(&mut action.name).desired_width(240.0))
-                    .labelled_by(title);
-            });
-            ui.end_row();
+    // The same width for the names in both parts, so that the boxes stand in one line.
+    let grid = |id: &str| {
+        egui::Grid::new(id)
+            .num_columns(2)
+            .min_col_width(120.0)
+            .spacing([14.0, 10.0])
+    };
+    grid("action").show(ui, |ui| {
+        let title = ui.label("Name").id;
+        ui.horizontal(|ui| {
+            ui.color_edit_button_srgb(&mut action.color);
+            ui.add(egui::TextEdit::singleline(&mut action.name).desired_width(240.0))
+                .labelled_by(title);
+        });
+        ui.end_row();
 
-            let title = ui.label("Löst aus").id;
-            let combo = egui::ComboBox::from_id_salt("effect")
-                .width(180.0)
-                .selected_text(label(&action.effect))
-                .show_ui(ui, |ui| {
-                    for effect in [Effect::Forward { to: String::new() }, Effect::Inventory, Effect::Mark] {
-                        let chosen = label(&action.effect) == label(&effect);
-                        if ui.selectable_label(chosen, label(&effect)).clicked() && !chosen {
-                            action.effect = effect;
-                        }
+        let title = ui.label("Beschreibung").id;
+        let field = egui::TextEdit::multiline(&mut action.description)
+            .hint_text("Wofür ist diese Aktion?")
+            .desired_rows(2)
+            .desired_width(440.0);
+        ui.add(field).labelled_by(title);
+        ui.end_row();
+
+        let title = ui.label("Löst aus").id;
+        let combo = egui::ComboBox::from_id_salt("effect")
+            .width(180.0)
+            .selected_text(label(&action.effect))
+            .show_ui(ui, |ui| {
+                for effect in [Effect::Forward { to: String::new() }, Effect::Inventory, Effect::Mark] {
+                    let chosen = label(&action.effect) == label(&effect);
+                    if ui.selectable_label(chosen, label(&effect)).clicked() && !chosen {
+                        action.effect = effect;
                     }
-                });
-            combo.response.labelled_by(title);
-            ui.end_row();
+                }
+            });
+        combo.response.labelled_by(title);
+        ui.end_row();
+    });
+    ui.add_space(10.0);
 
-            // Only a forwarding action shows the address. The row keeps its room, so the size stays
-            // the same when something else is chosen.
-            let forwards = matches!(action.effect, Effect::Forward { .. });
-            let title = ui.add_visible(forwards, egui::Label::new("Weiterleiten an")).id;
+    // What goes into the mail stands apart. Only a forwarding action shows it; the part keeps its
+    // room, so the window stays the same size when something else is chosen.
+    let forwards = matches!(action.effect, Effect::Forward { .. });
+    ui.scope(|ui| {
+        if !forwards {
+            ui.set_invisible();
+        }
+        ui.separator();
+        ui.strong("E-Mail-Inhalt");
+        ui.add_space(6.0);
+        grid("action_mail").show(ui, |ui| {
+            let title = ui.label("Weiterleiten an").id;
             let mut unused = String::new();
             let to = match &mut action.effect {
                 Effect::Forward { to } => to,
@@ -70,25 +92,35 @@ pub(crate) fn edit_action(ui: &mut egui::Ui, action: &mut ActionDef) {
             let field = egui::TextEdit::singleline(to)
                 .hint_text("E-Mail-Adresse")
                 .desired_width(360.0);
-            ui.add_visible(forwards, field).labelled_by(title);
+            ui.add(field).labelled_by(title);
             ui.end_row();
 
-            let title = ui.label("Beschreibung").id;
-            let field = egui::TextEdit::multiline(&mut action.description)
-                .hint_text("Wofür ist diese Aktion?")
-                .desired_rows(2)
-                .desired_width(440.0);
+            let title = ui.label("Betreff").id;
+            let field = egui::TextEdit::singleline(&mut action.subject)
+                .hint_text("leer = WG: + originaler Betreff")
+                .desired_width(420.0);
+            ui.add(field)
+                .labelled_by(title)
+                .on_hover_text("{Betreff} setzt den originalen Betreff ein, z. B. „Beleg: {Betreff}“");
+            ui.end_row();
+
+            let title = ui.label("Mein Text").id;
+            let field = egui::TextEdit::multiline(&mut action.text)
+                .hint_text("Steht über der weitergeleiteten Mail")
+                .desired_rows(4)
+                .desired_width(420.0);
             ui.add(field).labelled_by(title);
             ui.end_row();
         });
+    });
 }
 
 impl MailstashApp {
     /// The editor for the person's actions. Changes count once they are saved.
     pub(crate) fn show_actions(&mut self, ui: &mut egui::Ui) {
         ui.weak(
-            "Eine Aktion ist eine Marke an der Mail, die etwas auslöst. Weiterleiten schickt nichts ab: \
-             Es legt einen Entwurf im Ordner \"ausgang\" ab, den Sie im Mailprogramm öffnen und senden.",
+            "Eine Aktion ist eine Marke an der Mail, die etwas auslöst. Weiterleiten sendet die Mail bei \
+             \"Jobs ausführen\" ab.",
         );
         // The cards only show; everything is changed in the window.
         let (mut edit, mut delete) = (None, None);
@@ -116,6 +148,16 @@ impl MailstashApp {
                                 });
                             });
                             ui.label(effect_summary(&action.effect));
+                            if matches!(action.effect, Effect::Forward { .. }) {
+                                let subject = match action.subject.trim() {
+                                    "" => "WG: + originaler Betreff",
+                                    own => own,
+                                };
+                                ui.label(format!("Betreff: {subject}"));
+                                if !action.text.trim().is_empty() {
+                                    ui.weak(&action.text);
+                                }
+                            }
                             if !action.description.is_empty() {
                                 ui.weak(&action.description);
                             }

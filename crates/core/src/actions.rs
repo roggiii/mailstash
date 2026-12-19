@@ -9,7 +9,8 @@ pub enum Effect {
     /// Only marks the mail.
     #[default]
     Mark,
-    /// Prepares a forward of the mail to this address. Nothing is sent by the program.
+    /// Forwards the mail to this address when the jobs are run: a server mailbox sends it,
+    /// any other source writes an unsent draft.
     Forward { to: String },
     /// Reads the mail (text and PDFs) onto the inventory list.
     Inventory,
@@ -25,6 +26,13 @@ pub struct ActionDef {
     /// The person's own words on what this action is for.
     #[serde(default)]
     pub description: String,
+    /// The subject of a forward; [`crate::forward::SUBJECT_MARK`] stands for that of the mail.
+    /// Empty means the usual one for a forward.
+    #[serde(default)]
+    pub subject: String,
+    /// The person's own words above the forwarded mail.
+    #[serde(default)]
+    pub text: String,
 }
 
 /// What a fresh installation starts with. The addresses are empty: the person fills them in.
@@ -34,6 +42,8 @@ pub fn default_actions() -> Vec<ActionDef> {
         color,
         effect,
         description: description.into(),
+        subject: String::new(),
+        text: String::new(),
     };
     let forward = || Effect::Forward { to: String::new() };
     vec![

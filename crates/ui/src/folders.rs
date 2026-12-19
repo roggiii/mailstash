@@ -159,7 +159,18 @@ impl MailstashApp {
         self.selected = index;
     }
 
-    /// The folder column: one click sends the selected mail there.
+    /// Takes the folder chosen for this mail back: it stays where it is.
+    pub(crate) fn unassign_folder(&mut self, index: usize) {
+        // While the jobs run nothing is changed about them.
+        let Some(mail) = self.mails.get(index).filter(|_| !self.jobs_running()) else {
+            return;
+        };
+        self.message = format!("{} – wird nicht verschoben", mail.subject);
+        self.session.drop_move(&mail.id);
+    }
+
+    /// The folder column: one click sends the selected mail there, a click on the folder chosen
+    /// before takes that back.
     pub(crate) fn show_folders(&mut self, ui: &mut egui::Ui, height: f32) {
         let mut folders = self.session.folders().unwrap_or_default();
         // Where each folder stands in the tree (`shown`) can differ from its name in the source.
@@ -244,7 +255,11 @@ impl MailstashApp {
                 }
             });
         if let Some(folder) = target {
-            self.move_selected(folder);
+            if assigned.as_deref() == Some(folder.as_str()) {
+                self.unassign_folder(self.selected);
+            } else {
+                self.move_selected(folder);
+            }
         }
     }
 }

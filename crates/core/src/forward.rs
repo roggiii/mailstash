@@ -33,19 +33,35 @@ pub fn left_behind(mail: &Mail) -> Vec<&str> {
         .collect()
 }
 
-/// The draft: `X-Unsent: 1` makes Outlook open it ready to send.
-pub fn draft(mail: &Mail, to: &str) -> String {
+/// In the subject of a forwarding action: stands for the subject of the mail.
+pub const SUBJECT_MARK: &str = "{Betreff}";
+
+/// The subject of a forward with an action's `template`; without one "WG: " and that of the mail.
+pub fn subject_of(mail: &Mail, template: &str) -> String {
+    match template.trim() {
+        "" => format!("WG: {}", mail.subject),
+        own => own.replace(SUBJECT_MARK, &mail.subject),
+    }
+}
+
+/// The draft: `X-Unsent: 1` makes Outlook open it ready to send. `subject` and `text` are those of
+/// the forwarding action.
+pub fn draft(mail: &Mail, to: &str, subject: &str, text: &str) -> String {
     const BOUNDARY: &str = "=_weiterleitung_7f3a1c";
+    let subject = subject_of(mail, subject);
     let mut out = String::new();
     let _ = write!(
         out,
         "To: {to}\r\nSubject: {}\r\nX-Unsent: 1\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{BOUNDARY}\"\r\n\r\n",
-        encoded_words(&format!("WG: {}", mail.subject))
+        encoded_words(&subject)
     );
     let mut body = format!(
         "---------- Weitergeleitete Nachricht ----------\nVon: {}\nDatum: {}\nBetreff: {}\n\n{}",
         mail.from, mail.date, mail.subject, mail.body
     );
+    if !text.trim().is_empty() {
+        body = format!("{}\n\n{body}", text.trim_end());
+    }
     let missing = left_behind(mail);
     if !missing.is_empty() {
         let _ = write!(body, "\n\n[Nicht mitgeschickt: {}]", missing.join(", "));
@@ -140,7 +156,16 @@ mod tests {
             attachments: vec![pdf("R.pdf", Some(b"%PDF-1.4 x")), pdf("bild.png", None)],
             ..Mail::default()
         };
-        let text = draft(&mail, "buchhaltung@firma.example");
+        let own = draft(
+            &mail,
+            "buchhaltung@firma.example",
+            "Beleg: {Betreff}",
+            "Hallo,\nbitte buchen.",
+        );
+        let own = parse_eml(own.as_bytes(), "e.eml", "Inbox");
+        assert!(own.subject.starts_with("Beleg: Rechnung für Kabel"), "{}", own.subject);
+        assert!(own.body.trim_start().starts_with("Hallo,"), "{}", own.body);
+        let text = draft(&mail, "buchhaltung@firma.example", "", "");
         assert!(text.contains("X-Unsent: 1"));
         assert!(!text.contains("\nBcc:"), "a subject cannot add a header");
         let back = parse_eml(text.as_bytes(), "d.eml", "Inbox");

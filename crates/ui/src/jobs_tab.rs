@@ -20,6 +20,7 @@ impl MailstashApp {
 
     fn continue_jobs(&mut self) {
         if self.session.backend().is_production() {
+            // Also after an earlier "yes": what is sent cannot be taken back.
             self.confirm_run = true;
         } else {
             self.run_jobs();
@@ -164,9 +165,16 @@ impl MailstashApp {
         let modal = egui::Modal::new(egui::Id::unique("run_jobs")).show(ctx, |ui| {
             ui.set_min_size(POPUP_SIZE);
             ui.strong("Produktivpostfach");
-            ui.label(format!(
-                "{moves} Mail(s) wirklich verschieben und {forwards} Weiterleitung(en) vorbereiten?"
-            ));
+            if self.session.backend().sends() && forwards > 0 {
+                ui.label(format!(
+                    "{moves} Mail(s) verschieben und {forwards} Weiterleitung(en) jetzt senden?"
+                ));
+                ui.colored_label(ORANGE, "Gesendetes lässt sich nicht zurückholen.");
+            } else {
+                ui.label(format!(
+                    "{moves} Mail(s) wirklich verschieben und {forwards} Weiterleitung(en) vorbereiten?"
+                ));
+            }
             space_above_buttons(ui);
             ui.horizontal(|ui| {
                 if ui.button("Ja, ausführen").clicked() {

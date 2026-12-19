@@ -232,3 +232,20 @@ fn a_tiny_window_is_drawn_without_a_crash() {
         h.run_steps(3);
     }
 }
+
+#[test]
+fn the_ai_settings_are_in_a_window_of_their_own() {
+    let mut h = harness();
+    h.get_by_label("Einstellungen").click();
+    h.run();
+    assert!(h.query_by_label("MCP-Server (KI-Zugriff)").is_none());
+    h.get_by_label("Agenten-Einstellungen…").click();
+    h.run();
+    h.get_by_label("MCP-Server (KI-Zugriff)");
+    h.get_by_label("Mit Claude-App verbinden");
+    h.get_by_label("Verbindung entfernen");
+    h.get_by_label("Befehl kopieren");
+    h.get_by_label("Schließen").click();
+    h.run();
+    assert!(h.query_by_label("Mit Claude-App verbinden").is_none());
+}

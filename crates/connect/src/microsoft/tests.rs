@@ -54,7 +54,18 @@ impl Web for FakeWeb {
 
     fn post_json(&self, url: &str, _token: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
         self.requests.lock().unwrap().push(format!("MOVE {url} {body}"));
-        Ok((201, Vec::new()))
+        if url.ends_with("/createForward") {
+            let draft =
+                r#"{"id":"d","body":{"contentType":"html","content":"<html><body class=x><p>alt</p></body></html>"}}"#;
+            return Ok((201, draft.as_bytes().to_vec()));
+        }
+        let status = if url.ends_with("/send") { 202 } else { 201 };
+        Ok((status, Vec::new()))
+    }
+
+    fn patch_json(&self, url: &str, _token: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
+        self.requests.lock().unwrap().push(format!("PATCH {url} {body}"));
+        Ok((200, Vec::new()))
     }
 
     fn get_bytes(&self, url: &str, token: &str) -> Result<(u16, Vec<u8>), String> {
@@ -198,6 +209,42 @@ fn wrong_values_are_refused_before_the_browser_opens() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn a_forward_is_made_by_the_server_gets_the_words_on_top_and_is_sent() {
+    let web = FakeWeb::new();
+    let cancel = AtomicBool::new(false);
+    let open = |url: &str| browser(url, "code=a%20code");
+    let run = TestRun {
+        open_browser: &open,
+        cancel: &cancel,
+    };
+    let mut inbox = Microsoft::with_web(Arc::new(web.clone()))
+        .open(&values(), &run, None)
+        .unwrap();
+    inbox
+        .forward("new", "buha@example.invalid", "Beleg", "Hallo <du>\nbitte buchen")
+        .unwrap();
+    let requests = web.requests.lock().unwrap();
+    let sent: Vec<&String> = requests
+        .iter()
+        .filter(|r| !r.starts_with("GET") && !r.contains("/token"))
+        .collect();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(sent[0].contains("/messages/new/createForward"), "{}", sent[0]);
+    assert!(sent[0].contains("buha@example.invalid") && sent[0].contains("Beleg"));
+    assert!(
+        sent[1].starts_with("PATCH") && sent[1].contains("/messages/d "),
+        "{}",
+        sent[1]
+    );
+    assert!(
+        sent[1].contains("<body class=x><div>Hallo &lt;du&gt;<br>bitte buchen</div><br><p>alt</p>"),
+        "{}",
+        sent[1]
+    );
+    assert!(sent[2].contains("/messages/d/send"), "{}", sent[2]);
 }
 
 #[test]

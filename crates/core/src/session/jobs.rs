@@ -40,10 +40,22 @@ pub struct PlannedMove {
     pub to: String,
 }
 
-/// The start of a run: what the forwards did already, and the moves still to make.
+/// A forward that [`Session::begin_run`] listed to be sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedSend {
+    pub mail_id: String,
+    pub subject: String,
+    pub to: String,
+    /// The subject the forward gets.
+    pub forward_subject: String,
+    pub text: String,
+}
+
+/// The start of a run: what the drafts did already, and what is still to send and to move.
 #[derive(Debug, Default)]
 pub struct RunPlan {
     pub run: Run,
+    pub sends: Vec<PlannedSend>,
     pub moves: Vec<PlannedMove>,
 }
 
@@ -52,6 +64,7 @@ pub struct RunPlan {
 pub struct Run {
     pub moved: usize,
     pub drafts: usize,
+    pub sent: usize,
     pub problems: Vec<String>,
 }
 
@@ -177,11 +190,18 @@ impl Session {
         (moves, forwards)
     }
 
-    /// Does the waiting jobs: writes the drafts of the forwards and moves the mails. This is final:
+    /// Does the waiting jobs: sends the forwards (or writes their drafts) and moves the mails. This is final:
     /// once something is done, nothing before it can be undone. A job that fails is reported and
     /// stays waiting.
     pub fn run_jobs(&mut self) -> Result<Run, SessionError> {
         let mut plan = self.begin_run()?;
+        for planned in std::mem::take(&mut plan.sends) {
+            let result = self
+                .backend
+                .forward(&planned.mail_id, &planned.to, &planned.forward_subject, &planned.text)
+                .map_err(|e| e.to_string());
+            self.finish_send(&planned, result, &mut plan.run);
+        }
         for planned in std::mem::take(&mut plan.moves) {
             let result = self
                 .backend
@@ -209,6 +229,7 @@ impl Session {
         }
         let mut run = Run::default();
         // Forwards first, while every mail is still where it was.
+        let mut sends = Vec::new();
         for job in &jobs {
             let Some(to) = job.address() else {
                 continue;
@@ -217,6 +238,17 @@ impl Session {
                 run.problems.push(format!("{}: nicht in dieser Quelle", job.subject));
                 continue;
             };
+            if self.backend.sends() {
+                let (forward_subject, text) = self.words_for(mail, &to);
+                sends.push(PlannedSend {
+                    mail_id: mail.id.clone(),
+                    subject: mail.subject.clone(),
+                    to,
+                    forward_subject,
+                    text,
+                });
+                continue;
+            }
             let entry = self.perform(mail, Action::Forward { to })?;
             if entry.applied {
                 run.drafts += 1;
@@ -243,7 +275,33 @@ impl Session {
                 to: to.clone(),
             });
         }
-        Ok(RunPlan { run, moves })
+        Ok(RunPlan { run, sends, moves })
+    }
+
+    /// Notes how one forward of [`Self::begin_run`] went: a sent one is written to the log at once,
+    /// so that it is never sent again; a failed one is reported and its job stays waiting.
+    pub fn finish_send(&mut self, planned: &PlannedSend, result: Result<(), String>, run: &mut Run) {
+        let mail = Some((planned.mail_id.as_str(), planned.subject.as_str()));
+        if let Err(err) = result {
+            let problem = format!("{}: an {} nicht gesendet: {err}", planned.subject, planned.to);
+            self.report(Level::Error, problem.clone(), mail);
+            run.problems.push(problem);
+            return;
+        }
+        self.record(LogEntry {
+            unix_time: now(),
+            backend: self.backend.label(),
+            mail_id: planned.mail_id.clone(),
+            from: String::new(),
+            subject: planned.subject.clone(),
+            folder_before: String::new(),
+            action: Action::Forward { to: planned.to.clone() },
+            net_cents: None,
+            applied: true,
+            note: format!("an {} gesendet", planned.to),
+            level: Level::Info,
+        });
+        run.sent += 1;
     }
 
     /// Notes how one move of [`Self::begin_run`] went: a good one is written to the log, a bad one
@@ -276,33 +334,9 @@ impl Session {
 
     /// The end of a run: what was done cannot be taken back.
     pub fn end_run(&mut self, run: &Run) {
-        if run.moved + run.drafts > 0 {
+        if run.moved + run.drafts + run.sent > 0 {
             self.forget_steps();
         }
-    }
-
-    /// Throws away everything that is waiting: the moves chosen are taken back and the actions that
-    /// forward are taken off their mails. Returns how many jobs there were.
-    pub fn discard_jobs(&mut self) -> usize {
-        let jobs = self.jobs();
-        for job in &jobs {
-            match &job.task {
-                Task::Move { .. } => self.drop_move(&job.mail_id),
-                Task::Action { name, .. } => {
-                    if let Some(names) = self.tags.get_mut(&job.mail_id) {
-                        names.retain(|n| n != name);
-                        if names.is_empty() {
-                            self.tags.remove(&job.mail_id);
-                        }
-                    }
-                }
-            }
-        }
-        if !jobs.is_empty() {
-            self.save_tags();
-            self.event(format!("{} offene Jobs verworfen", jobs.len()), None);
-        }
-        jobs.len()
     }
 
     /// Takes back a move that was only chosen: the mail stays where it is.

@@ -59,21 +59,24 @@ pub(crate) struct Live {
     limit: usize,
     /// The last fetch got as many mails as were asked for, so the folder probably has more.
     more: bool,
+    /// The folder of the mailbox, where its mails are kept (none in tests).
+    cache: Option<std::path::PathBuf>,
 }
 
 /// Fetches `folder` and reads the mails; those in `have` are taken over as they are.
 #[cfg(test)]
 pub(crate) fn fetch(shared: SharedConnection, folder: &str, have: HashMap<String, Mail>) -> Fetch {
-    fetch_with(shared, folder, have, Arc::default(), BATCH)
+    fetch_with(shared, folder, have, Arc::default(), BATCH, None)
 }
 
-/// Like [`fetch`], and tells `progress` how far it is.
+/// Like [`fetch`], tells `progress` how far it is and keeps new mails in `cache`.
 pub(crate) fn fetch_with(
     shared: SharedConnection,
     folder: &str,
     mut have: HashMap<String, Mail>,
     progress: Arc<Progress>,
     limit: usize,
+    cache: Option<std::path::PathBuf>,
 ) -> Fetch {
     let mut connection = shared.lock().unwrap_or_else(PoisonError::into_inner);
     connection.watch(progress);
@@ -85,7 +88,12 @@ pub(crate) fn fetch_with(
             .fetch(&known)?
             .into_iter()
             .filter_map(|f| match f.mime {
-                Some(mime) => Some(parse_eml(&mime, &f.id, folder)),
+                Some(mime) => {
+                    if let Some(dir) = &cache {
+                        mail_cache::keep(dir, &f.id, &mime);
+                    }
+                    Some(parse_eml(&mime, &f.id, folder))
+                }
                 None => have.remove(&f.id).map(|mail| Mail {
                     folder: folder.into(),
                     ..mail
@@ -120,7 +128,9 @@ impl MailstashApp {
         if let Some(why) = connection.lock().unwrap_or_else(PoisonError::into_inner).remark() {
             self.fail(Level::Warning, why);
         }
+        let cache = self.cache_dir(&label);
         self.live = Some(Live {
+            cache,
             shared,
             connection,
             running: None,
@@ -131,15 +141,38 @@ impl MailstashApp {
         });
     }
 
-    /// Shows the mailbox at once, empty, and fetches its mails into it: the person sees what is
-    /// going on, and can no longer work in the mailbox that was shown before.
-    pub(crate) fn open_empty(&mut self, connection: SharedConnection, ctx: &egui::Context) {
-        let empty = Snapshot {
+    /// Shows the mailbox at once, with the mails kept from last time or empty, and fetches what is
+    /// new: the person sees what is going on, and can no longer work in the mailbox shown before.
+    pub(crate) fn open_at_once(&mut self, connection: SharedConnection, ctx: &egui::Context) {
+        let label = connection.lock().unwrap_or_else(PoisonError::into_inner).label();
+        let kept = self.cache_dir(&label).and_then(|dir| mail_cache::load(&dir));
+        let content = kept.unwrap_or_else(|| Snapshot {
             folders: vec!["Inbox".into()],
             mails: Vec::new(),
-        };
-        self.open_live(connection, empty);
+        });
+        // As many are asked for as were loaded, so that none of those shown drops out.
+        let loaded = content.mails.iter().filter(|m| m.folder == "Inbox").count();
+        self.open_live(connection, content);
+        self.folder = "Inbox".into();
+        self.reload();
+        if let Some(live) = &mut self.live {
+            live.limit = loaded.next_multiple_of(BATCH).max(BATCH);
+        }
         self.fetch_live(Some(ctx.clone()));
+    }
+
+    fn cache_dir(&self, label: &str) -> Option<std::path::PathBuf> {
+        Some(self.cache_root.as_ref()?.join(live_dir(label)))
+    }
+
+    /// Notes which mails are shown, for the next start.
+    pub(crate) fn save_mail_cache(&self) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        if let Some(dir) = &live.cache {
+            mail_cache::save(dir, &live.shared.lock().unwrap_or_else(PoisonError::into_inner));
+        }
     }
 
     /// Starts fetching what is new, unless that is already going on.
@@ -165,9 +198,10 @@ impl MailstashApp {
         live.progress = Arc::default();
         let progress = live.progress.clone();
         let limit = live.limit;
+        let cache = live.cache.clone();
         std::thread::spawn(move || {
             // Fails only when another source was opened in the meantime.
-            let _ = sender.send(fetch_with(connection, &folder, have, progress, limit));
+            let _ = sender.send(fetch_with(connection, &folder, have, progress, limit, cache));
             if let Some(ctx) = ctx {
                 ctx.request_repaint();
             }
@@ -236,6 +270,9 @@ impl MailstashApp {
                 Some(raw) => raw,
                 None => self.ask_server(|c| c.mail(id))?,
             };
+            if let Some(dir) = self.live.as_ref().and_then(|live| live.cache.as_ref()) {
+                mail_cache::keep(dir, id, &raw);
+            }
             Some(parse_eml(&raw, id, folder))
         };
         let mut content = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -328,6 +365,7 @@ impl MailstashApp {
                 content.mails.extend(others.cloned());
                 *shared = content;
                 drop(shared);
+                self.save_mail_cache();
                 self.analysis_cache = None;
                 self.reload();
                 if let Some(index) = self.mails.iter().position(|m| Some(&m.id) == selected.as_ref()) {
@@ -566,6 +604,70 @@ mod tests {
         let shown: Vec<&str> = app.mails.iter().map(|m| m.subject.as_str()).collect();
         assert_eq!(shown, ["Archiv"]);
         assert_eq!(app.session.list("Inbox").unwrap().len(), 1);
+    }
+
+    /// A server with these mails that counts how many it had to send.
+    struct Counting {
+        ids: Vec<&'static str>,
+        sent: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Connection for Counting {
+        fn label(&self) -> String {
+            "Server".into()
+        }
+
+        fn folders(&mut self) -> Result<Vec<String>, String> {
+            Ok(vec!["Inbox".into()])
+        }
+
+        fn move_mail(&mut self, _id: &str, _folder: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn fetch(&mut self, known: &HashSet<String>) -> Result<Vec<Fetched>, String> {
+            let mail = |id: &&str| {
+                let new = !known.contains(*id);
+                self.sent
+                    .fetch_add(usize::from(new), std::sync::atomic::Ordering::Relaxed);
+                Fetched {
+                    id: (*id).into(),
+                    mime: new.then(|| format!("Subject: {id}\r\n\r\ntext").into_bytes()),
+                }
+            };
+            Ok(self.ids.iter().map(mail).collect())
+        }
+    }
+
+    #[test]
+    fn the_mails_are_there_again_at_the_next_start_and_only_new_ones_are_fetched() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let open = |ids: Vec<&'static str>| {
+            let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let server = Counting {
+                ids,
+                sent: sent.clone(),
+            };
+            let mut app = MailstashApp {
+                cache_root: Some(root.path().to_path_buf()),
+                ..MailstashApp::default()
+            };
+            app.open_at_once(Arc::new(Mutex::new(Box::new(server))), &ctx);
+            let shown_at_once: Vec<String> = app.mails.iter().map(|m| m.subject.clone()).collect();
+            wait_for_fetch(&mut app, &ctx);
+            let shown: Vec<String> = app.mails.iter().map(|m| m.subject.clone()).collect();
+            (shown_at_once, shown, sent.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        let (at_once, shown, sent) = open(vec!["b", "a"]);
+        assert!(at_once.is_empty());
+        assert_eq!((shown, sent), (vec!["b".to_string(), "a".to_string()], 2));
+        // One has arrived and one is gone since.
+        let (at_once, shown, sent) = open(vec!["c", "b"]);
+        assert_eq!(at_once, ["b", "a"]);
+        assert_eq!((shown, sent), (vec!["c".to_string(), "b".to_string()], 1));
+        let files = std::fs::read_dir(root.path().join("postfach/server/mails")).unwrap();
+        assert_eq!(files.count(), 2, "the file of the mail that is gone is deleted");
     }
 
     #[test]

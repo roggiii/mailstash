@@ -14,6 +14,8 @@ pub(crate) enum RowClick {
     None,
     Row,
     Tag(String),
+    /// The "×" behind the chosen folder.
+    Unassign,
 }
 
 /// What `mail_row` needs to know besides the mail.
@@ -235,13 +237,16 @@ pub(crate) fn mail_row<'a>(
         Some(folder) => (format!("» {folder}"), OUTLOOK_BLUE),
         None => (preview(&mail.body), weak),
     };
-    painter.text(
+    let shown = painter.text(
         egui::pos2(left, rect.top() + 43.0),
         egui::Align2::LEFT_TOP,
-        clip_chars(&third, chars.saturating_sub(if assigned.is_some() { 0 } else { 14 })),
+        clip_chars(&third, chars.saturating_sub(14)),
         egui::FontId::proportional(12.0),
         color,
     );
+    // Behind the chosen folder, the way to take the choice back.
+    let after = egui::pos2(shown.right() + 13.0, shown.center().y);
+    let unassign = assigned.is_some() && unassign_cross(ui, painter, mail, after) && !blocked;
 
     // The chips: set ones in full colour; the rest only while the row is under the pointer.
     for Chip {
@@ -305,6 +310,7 @@ pub(crate) fn mail_row<'a>(
         None
     };
     let click = match clicked_at {
+        _ if unassign => RowClick::Unassign,
         None => RowClick::None,
         Some(pos) => match chips.iter().find(|c| c.rect.contains(pos)) {
             Some(c) => RowClick::Tag(c.action.name.clone()),
@@ -317,6 +323,30 @@ pub(crate) fn mail_row<'a>(
         hot,
         pointer_in_extension: in_extension || (hot && inside(extension)),
     }
+}
+
+/// The "×" behind the chosen folder of a row; whether it was clicked.
+fn unassign_cross(ui: &mut egui::Ui, painter: &egui::Painter, mail: &Mail, center: egui::Pos2) -> bool {
+    let spot = egui::Rect::from_center_size(center, egui::Vec2::splat(18.0));
+    let id = egui::Id::unique(("unassign", &mail.id));
+    let cross = ui.interact(spot, id, egui::Sense::click());
+    cross.widget_info(|| {
+        let name = format!("Ordnerwahl entfernen: {}", mail.subject);
+        egui::WidgetInfo::labeled(egui::Role::Button, true, name)
+    });
+    // Red, as it takes something away; framed under the pointer.
+    let color = ui.visuals().error_fg_color;
+    if cross.hovered() {
+        painter.rect_filled(spot, 3.0, color.gamma_multiply(0.12));
+        painter.rect_stroke(spot, 3.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    }
+    // Drawn, not written: a font's "×" stays small and thin.
+    let arm = 3.5;
+    for side in [1.0, -1.0] {
+        let step = egui::vec2(arm, arm * side);
+        painter.line_segment([center - step, center + step], egui::Stroke::new(1.8, color));
+    }
+    cross.on_hover_text("Ordnerwahl entfernen").clicked()
 }
 
 /// The row at the end of the list that asks for the next batch of mails, as Outlook has it.
@@ -405,6 +435,7 @@ impl MailstashApp {
         let fetching = self.is_fetching();
         let mut load_more = false;
         let mut clicked: Option<(usize, Option<String>)> = None;
+        let mut unassign = None;
         let prev_hot = self.hot_row;
         let mut hot_now = None;
         let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -453,6 +484,7 @@ impl MailstashApp {
                     }
                     match out.click {
                         RowClick::None => {}
+                        RowClick::Unassign => unassign = Some(i),
                         RowClick::Row => clicked = Some((i, None)),
                         RowClick::Tag(tag) => clicked = Some((i, Some(tag))),
                     }
@@ -471,6 +503,9 @@ impl MailstashApp {
         });
         if load_more {
             self.load_more(ui.ctx());
+        }
+        if let Some(i) = unassign {
+            self.unassign_folder(i);
         }
         self.hot_row = hot_now;
         if let Some((i, tag)) = clicked {

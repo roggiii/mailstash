@@ -2,7 +2,8 @@
 //!
 //! Choosing a folder or a forward only plans a job. The mailbox is written to by
 //! [`Session::run_jobs`] alone, which cannot be undone, and on a production mailbox it needs an
-//! explicit confirmation first. Nothing is ever deleted and nothing is sent.
+//! explicit confirmation first. Nothing is ever deleted. A server mailbox sends a forward when the
+//! jobs are run, and only then.
 
 // The submodules are parts of this module, split off for size: they share its imports.
 #![allow(clippy::wildcard_imports)]
@@ -25,7 +26,7 @@ mod jobs;
 mod log;
 mod stock;
 mod tags;
-pub use jobs::{Job, PlannedMove, Run, RunPlan, Task};
+pub use jobs::{Job, PlannedMove, PlannedSend, Run, RunPlan, Task};
 use log::now;
 pub use log::{Action, Level, LineFormat, LogEntry};
 

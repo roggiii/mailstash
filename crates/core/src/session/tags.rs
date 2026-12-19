@@ -1,6 +1,7 @@
 //! The actions and the tags the person sets on mails.
 
 use super::*;
+use crate::forward;
 
 impl Session {
     /// Keeps the person's tags in this JSON file, reading what is already there. A file that cannot
@@ -96,6 +97,41 @@ impl Session {
             .any(|a| a.effect == Effect::Inventory && tags.contains(&a.name))
     }
 
+    /// Subject and text of a forward of the mail to `to`: those of the first of its actions which
+    /// forwards there.
+    pub(crate) fn words_for(&self, mail: &Mail, to: &str) -> (String, String) {
+        let tags = self.tags.get(&mail.id);
+        self.actions
+            .iter()
+            .filter(|a| tags.is_some_and(|tags| tags.contains(&a.name)))
+            .find(|a| matches!(&a.effect, Effect::Forward { to: address } if address.trim() == to))
+            .map_or_else(
+                || (forward::subject_of(mail, ""), String::new()),
+                |a| (forward::subject_of(mail, &a.subject), a.text.clone()),
+            )
+    }
+
+    /// The draft of a forward as it is written now.
+    pub(crate) fn draft_of(&self, mail: &Mail, to: &str) -> String {
+        let tags = self.tags.get(&mail.id);
+        let action = self
+            .actions
+            .iter()
+            .filter(|a| tags.is_some_and(|tags| tags.contains(&a.name)))
+            .find(|a| matches!(&a.effect, Effect::Forward { to: address } if address.trim() == to));
+        let (subject, text) = action.map_or(("", ""), |a| (a.subject.as_str(), a.text.as_str()));
+        forward::draft(mail, to, subject, text)
+    }
+
+    /// Whether `text` is a draft as the program writes it, with the words of any action or none:
+    /// the action that made it may be off the mail by now.
+    pub(crate) fn is_own_draft(&self, text: &str, mail: &Mail, to: &str) -> bool {
+        let words = self.actions.iter().map(|a| (a.subject.as_str(), a.text.as_str()));
+        words
+            .chain([("", "")])
+            .any(|(subject, own)| text == forward::draft(mail, to, subject, own))
+    }
+
     /// The addresses the actions among `tags` forward to.
     pub(crate) fn addresses(&self, tags: &[String]) -> Vec<String> {
         self.actions
@@ -147,10 +183,12 @@ impl Session {
                 if to.is_empty() {
                     on.then_some(Action::Forward { to: to.clone() })
                 } else if on {
-                    // Only planned: the draft is written when the jobs are run.
+                    // Only planned: it is sent, or the draft written, when the jobs are run.
                     None
                 } else {
-                    let unwanted = !self.addresses(&next).contains(&to) && self.forwarded(&mail.id, &to);
+                    // What is sent cannot be taken back: it stays noted, so it is never sent twice.
+                    let unwanted =
+                        !self.backend.sends() && !self.addresses(&next).contains(&to) && self.forwarded(&mail.id, &to);
                     unwanted.then_some(Action::CancelForward { to: to.clone() })
                 }
             }

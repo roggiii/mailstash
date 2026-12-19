@@ -36,9 +36,6 @@ impl From<&Account> for Chosen {
 /// The id of the test server in place of a mailbox; it is never saved.
 const TEST_SERVER_ID: &str = "test-server";
 
-/// Open jobs belong to the mailbox they were made in and are not kept when another one is opened.
-pub(crate) const JOBS_FIRST: &str = "Erst die offenen Jobs ausführen oder rückgängig machen";
-
 #[derive(Default)]
 pub(crate) struct Switcher {
     /// The connections that are signed in, by [`key`].
@@ -48,9 +45,6 @@ pub(crate) struct Switcher {
     /// Asked for over MCP, done with the next frame.
     wanted: Option<usize>,
     sync_wanted: bool,
-    /// The change the person asked for while jobs are open: they are asked first, as the jobs
-    /// would be thrown away.
-    question: Option<Switch>,
 }
 
 /// What the person wants to change to.
@@ -81,7 +75,7 @@ impl MailstashApp {
     /// The two buttons: the manager, and beside it the small arrow with the mailboxes.
     pub(crate) fn show_mailbox_buttons(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 1.0;
-        let hint = "Postfach-Manager öffnen";
+        let hint = "Postfächer verwalten";
         let manager = ribbon_button_wide(ui, BUTTON_WIDTH, "Postfächer", hint, mailboxes_icon);
         if manager.clicked() {
             self.open_connection();
@@ -139,19 +133,12 @@ impl MailstashApp {
         }
     }
 
-    /// Changes to what was chosen; with open jobs only after the person agreed that they go.
+    /// Changes to what was chosen. Open jobs stay with their mailbox and are there again on the
+    /// way back.
     fn change_to(&mut self, ctx: &egui::Context, what: Switch) {
         if self.jobs_running() {
             return;
         }
-        if self.session.jobs().is_empty() {
-            self.do_change(ctx, what);
-        } else {
-            self.switcher.question = Some(what);
-        }
-    }
-
-    fn do_change(&mut self, ctx: &egui::Context, what: Switch) {
         match what {
             Switch::Mailbox(n) => self.switch_to(ctx, n),
             Switch::Demo => self.load_demo_later(),
@@ -168,33 +155,6 @@ impl MailstashApp {
         };
         let connection: SharedConnection = Arc::new(Mutex::new(Box::new(fake_server::FakeServer::new())));
         self.open_now(ctx, chosen, connection);
-    }
-
-    /// The question before open jobs are thrown away by a change.
-    pub(crate) fn show_switch_question(&mut self, ctx: &egui::Context) {
-        let Some(what) = self.switcher.question else {
-            return;
-        };
-        let jobs = self.session.jobs().len();
-        let (mut yes, mut no) = (false, false);
-        let modal = egui::Modal::new(egui::Id::unique("switch_mailbox")).show(ctx, |ui| {
-            ui.set_min_size(POPUP_SIZE);
-            let word = if jobs == 1 { "offener Job" } else { "offene Jobs" };
-            ui.strong(format!("{jobs} {word}"));
-            ui.label("Beim Wechseln werden alle offenen Jobs verworfen. Trotzdem wechseln?");
-            space_above_buttons(ui);
-            ui.horizontal(|ui| {
-                yes = ui.button("Ja, verwerfen und wechseln").clicked();
-                no = ui.button("Abbrechen").clicked();
-            });
-        });
-        if yes {
-            self.session.discard_jobs();
-            self.do_change(ctx, what);
-        }
-        if yes || no || modal.should_close() {
-            self.switcher.question = None;
-        }
     }
 
     /// The name of the server mailbox on the screen.
@@ -226,14 +186,11 @@ impl MailstashApp {
         json!({ "mailboxes": list, "message": self.message })
     }
 
-    /// For MCP: only a mailbox that needs no sign-in by the person, and never over open jobs or
-    /// an open manager.
+    /// For MCP: only a mailbox that needs no sign-in by the person, and never over an open
+    /// manager.
     pub(crate) fn want_mailbox(&mut self, name: &str) -> Result<Value, String> {
-        if !self.session.jobs().is_empty() {
-            return Err(JOBS_FIRST.into());
-        }
         if self.connection.is_some() {
-            return Err("Der Postfach-Manager ist offen".into());
+            return Err("Das Fenster „Postfächer“ ist offen".into());
         }
         let settings = self.saved_settings();
         let n = settings.accounts.iter().position(|a| a.title() == name);
@@ -291,7 +248,7 @@ impl MailstashApp {
             self.remember_opened(&chosen);
         }
         self.switcher.opened(chosen, connection.clone());
-        self.open_empty(connection, ctx);
+        self.open_at_once(connection, ctx);
     }
 
     /// Notes which mailbox to open at the next start.
@@ -400,24 +357,6 @@ mod tests {
         app.vault.store("1", "kept").unwrap();
         app.reopen_last(&ctx);
         assert!(app.connection.is_some());
-    }
-
-    #[test]
-    fn a_change_with_open_jobs_asks_first_and_keeps_them_until_the_answer() {
-        let ctx = egui::Context::default();
-        let mut app = MailstashApp::default();
-        app.use_folders(&["Posteingang", "Ablage"]);
-        let mail = app.mails[0].clone();
-        // Nothing waiting: the change is made at once, with no question.
-        app.change_to(&ctx, Switch::Demo);
-        assert!(app.switcher.question.is_none());
-        // A move that is chosen but not made is a job.
-        app.session.act(&mail, Action::MoveTo("Ablage".into())).unwrap();
-        assert_eq!(app.session.jobs().len(), 1);
-        app.change_to(&ctx, Switch::Demo);
-        assert!(app.switcher.question.is_some(), "it asks");
-        assert_eq!(app.session.jobs().len(), 1, "the jobs stay until the answer");
-        assert_eq!(app.session.discard_jobs(), 1);
     }
 
     #[test]

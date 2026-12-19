@@ -12,7 +12,7 @@ fn the_connection_window_shows_the_rights_and_the_help() {
     let mut h = harness();
     h.get_by_label("Einstellungen").click();
     h.run();
-    h.get_by_label("Postfach-Verbindung…").click();
+    h.get_by_label("Postfächer…").click();
     h.run();
     h.get_by_label("Neues Postfach").click();
     h.run();
@@ -107,7 +107,7 @@ fn nothing_behind_the_window_reacts() {
     let row = h.get_all_by_label_contains(&subject).next().unwrap().rect().center();
     h.get_by_label("Einstellungen").click();
     h.run();
-    h.get_by_label("Postfach-Verbindung…").click();
+    h.get_by_label("Postfächer…").click();
     h.run();
     h.hover_at(row);
     h.run();

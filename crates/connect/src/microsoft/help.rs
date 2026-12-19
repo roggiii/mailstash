@@ -65,9 +65,10 @@ pub(super) const HELP: Help = Help {
                         ["offline_access", "Angemeldet bleiben (unter „OpenId permissions“)"],
                         ["Mail.Read.Shared", "Mails lesen"],
                         ["Mail.ReadWrite.Shared", "Mails verschieben"],
+                        ["Mail.Send.Shared", "Weiterleitungen senden"],
                     ],
                 },
-                Warning("Delegated, nicht Application permissions. Mail.Send nicht vergeben: Mailstash sendet nie."),
+                Warning("Delegated, nicht Application permissions."),
             ],
         },
         Section {
@@ -88,6 +89,7 @@ pub(super) const HELP: Help = Help {
                 Path("Exchange admin center › Recipients › Mailboxes › Postfach › Delegation"),
                 Points(&[
                     "Bei „Read and manage (Full Access)“ das eigene Konto eintragen. Kann bis zu einer Stunde dauern.",
+                    "Zum Senden aus dem freigegebenen Postfach dort auch „Send as“ eintragen.",
                     "Das Postfach braucht Exchange Online.",
                 ]),
             ],
@@ -96,7 +98,7 @@ pub(super) const HELP: Help = Help {
             title: "7. Testen",
             blocks: &[Points(&[
                 "Felder ausfüllen, „Rechte testen“, im Browser anmelden.",
-                "„Postfach öffnen“ holt die Ordner und die neuesten 50 Mails. Verschoben wird erst bei „Jobs ausführen“.",
+                "„Postfach öffnen“ holt die Ordner und die neuesten 50 Mails. Verschoben und gesendet wird erst bei „Jobs ausführen“.",
             ])],
         },
         Section {
@@ -163,7 +165,7 @@ pub(super) const PRIVATE_HELP: Help = Help {
             title: "3. Anmelden",
             blocks: &[Points(&[
                 "„Rechte testen“, im Browser das gewünschte Konto wählen und zustimmen.",
-                "„Postfach öffnen“ holt die Ordner und die neuesten 50 Mails. Dabei fragt Microsoft zusätzlich nach dem Recht zum Verschieben. Verschoben wird erst bei „Jobs ausführen“.",
+                "„Postfach öffnen“ holt die Ordner und die neuesten 50 Mails. Dabei fragt Microsoft zusätzlich nach den Rechten zum Verschieben und Senden. Beides geschieht erst bei „Jobs ausführen“.",
             ])],
         },
         Section {

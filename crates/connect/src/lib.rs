@@ -2,7 +2,7 @@
 //!
 //! Each kind of server is one module that implements [`Connector`] and is listed in [`all`]. The
 //! window only knows the trait: it shows the fields, the rights and the help a connector gives and
-//! runs its test or opens the mailbox. The only change a connection makes is moving a mail.
+//! runs its test or opens the mailbox. A connection moves mails and forwards them, nothing else.
 
 pub mod microsoft;
 mod vault;
@@ -117,7 +117,8 @@ pub struct Fetched {
 /// person asks for the next batch.
 pub const BATCH: usize = 50;
 
-/// How far a fetch is: `done` of `total` mails. `total` is 0 until the list of mails is known.
+/// How far a fetch is: `done` of `total` new mails. `total` is 0 until the list of mails is known,
+/// and stays so when there is nothing new.
 #[derive(Debug, Default)]
 pub struct Progress {
     done: AtomicUsize,
@@ -150,7 +151,8 @@ impl Progress {
     }
 }
 
-/// An opened mailbox. It never deletes and never sends. It stays signed in as long as it lives.
+/// An opened mailbox. It never deletes, and sends only forwards. It stays signed in as long as it
+/// lives.
 pub trait Connection: Send {
     /// Short name shown in the window and written to the log.
     fn label(&self) -> String;
@@ -159,6 +161,11 @@ pub trait Connection: Send {
     fn folders(&mut self) -> Result<Vec<String>, String>;
     /// Moves a mail into one of these folders. Its id stays the same.
     fn move_mail(&mut self, id: &str, folder: &str) -> Result<(), String>;
+    /// Sends the mail on to `to` as a mail program forwards it: `text` on top, below it the mail
+    /// as it is with all its attachments.
+    fn forward(&mut self, _id: &str, _to: &str, _subject: &str, _text: &str) -> Result<(), String> {
+        Err("Dieses Postfach kann nicht senden".into())
+    }
     /// The newest mails of the inbox, newest first. Mails in `known` come without their content.
     /// Blocks until done.
     fn fetch(&mut self, known: &HashSet<String>) -> Result<Vec<Fetched>, String>;

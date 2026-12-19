@@ -17,7 +17,7 @@ impl MailstashApp {
         self.show_moved_question(ui.ctx());
         self.show_action_dialog(ui.ctx());
         self.show_delete_question(ui.ctx());
-        self.show_switch_question(ui.ctx());
+        self.show_agent_settings(ui.ctx(), &mut commands);
         if std::mem::take(&mut self.reopen) {
             self.reopen_last(ui.ctx());
         }
@@ -121,34 +121,29 @@ impl MailstashApp {
                             .desired_height(12.0),
                     );
                     ui.label(format!("{} … {done} von {total}", job_run.text()));
-                } else if let Some(live) = self.live.as_ref().filter(|_| self.is_fetching()) {
-                    let (done, total) = live.progress.get();
-                    let (fraction, text) = if total == 0 {
-                        // The list is not known yet: the bar fills up on its own, never quite.
-                        (Some(self.busy_fraction().min(0.9)), "Hole Mails …".to_string())
+                } else if let Some(live) = self.live.as_ref().filter(|_| self.is_fetching() || self.is_busy()) {
+                    // A circle while the server is asked; the bar only once new mails come in. A
+                    // fetch that is over at once still shows for a moment.
+                    let (done, total) = if self.is_fetching() {
+                        live.progress.get()
                     } else {
-                        (
-                            Some(done as f32 / total as f32),
-                            format!("Hole Mails … {done} von {total}"),
-                        )
+                        (0, 0)
                     };
-                    ui.add(
-                        egui::ProgressBar::new(fraction.unwrap_or(0.0))
-                            .desired_width(160.0)
-                            .desired_height(12.0),
-                    );
-                    ui.label(text);
+                    if total == 0 {
+                        ui.spinner();
+                        ui.label("Synchronisiere …");
+                    } else {
+                        ui.add(
+                            egui::ProgressBar::new(done as f32 / total as f32)
+                                .desired_width(160.0)
+                                .desired_height(12.0),
+                        );
+                        ui.label(format!("Hole Mails … {done} von {total}"));
+                    }
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
                 } else if self.signing_in_silently() {
-                    // Nothing to count while signing in: the bar fills up on its own, never quite.
-                    let fraction = self.busy_fraction().min(0.9);
-                    ui.add(
-                        egui::ProgressBar::new(fraction)
-                            .desired_width(160.0)
-                            .desired_height(12.0),
-                    );
+                    ui.spinner();
                     ui.label("Anmelden …");
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
                 } else if self.is_busy() {
                     // While the window is busy reading, the bar stands at the start; then it fills up.
                     let fraction = if self.demo_loading > 0 {
@@ -229,10 +224,12 @@ impl MailstashApp {
                     }
                 });
                 ui.separator();
-                self.show_mcp_setting(ui, commands);
-                ui.separator();
-                if ui.button("Postfach-Verbindung…").clicked() {
+                if ui.button("Postfächer…").clicked() {
                     self.open_connection();
+                    ui.close();
+                }
+                if ui.button("Agenten-Einstellungen…").clicked() {
+                    self.agent_settings_open = true;
                     ui.close();
                 }
                 ui.separator();
@@ -252,36 +249,6 @@ impl MailstashApp {
         });
     }
 
-    /// The switch for the MCP server, and the line that connects Claude Code to it.
-    fn show_mcp_setting(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
-        ui.horizontal(|ui| {
-            let mut on = self.state.mcp;
-            let hint = "Eine KI auf diesem Rechner darf Mails lesen, zeigen und vorbereiten, aber keine Jobs ausführen";
-            if ui
-                .checkbox(&mut on, "MCP-Server (KI-Zugriff)")
-                .on_hover_text(hint)
-                .changed()
-            {
-                commands.push(Command::SetMcp(on));
-            }
-            if let Some(server) = &self.mcp_server
-                && ui
-                    .button("Befehl kopieren")
-                    .on_hover_text("Verbindet Claude Code mit Mailstash (enthält den Zugangsschlüssel)")
-                    .clicked()
-            {
-                ui.ctx().copy_text(server.connect_command());
-            }
-            if ui
-                .button("Mit Claude-App verbinden")
-                .on_hover_text("Trägt Mailstash in die Claude-App ein; Claude startet Mailstash dann selbst")
-                .clicked()
-            {
-                self.connect_claude_app();
-            }
-        });
-    }
-
     /// The ribbon with the large buttons.
     pub(crate) fn show_header(&mut self, ui: &mut egui::Ui) {
         ui.separator();
@@ -295,7 +262,12 @@ impl MailstashApp {
                 self.receive_and_wake(ui.ctx());
             }
             let (moves, forwards) = self.session.runnable_jobs();
-            let hint = format!("{moves} verschieben, {forwards} weiterleiten (Entwurf) – danach kein Rückgängig");
+            let how = if self.session.backend().sends() {
+                "senden"
+            } else {
+                "Entwurf"
+            };
+            let hint = format!("{moves} verschieben, {forwards} weiterleiten ({how}) – danach kein Rückgängig");
             // `add_enabled`, unlike a greyed scope, leaves the line free to break.
             let run = |ui: &mut egui::Ui| ribbon_button(ui, "Jobs ausführen", &hint, run_icon);
             let clicked = ui
@@ -598,6 +570,82 @@ impl MailstashApp {
     }
 }
 
+/// How far into the window its edges and corners can be taken hold of.
+const RESIZE_EDGE: f32 = 8.0;
+const RESIZE_CORNER: f32 = 16.0;
+
+/// Without the frame of Windows the program itself offers its edges for changing the window size.
+pub(crate) fn resize_edges(ctx: &egui::Context) {
+    use egui::{CursorIcon as Cursor, ResizeDirection as Side};
+    let filling = ctx.input(|i| i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true));
+    if filling {
+        return;
+    }
+    let all = ctx.content_rect();
+    let (left, right, top, bottom) = (all.left(), all.right(), all.top(), all.bottom());
+    let (e, c) = (RESIZE_EDGE, RESIZE_CORNER);
+    let area = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+    // The upper corners are small: the button that closes the window sits in one of them.
+    let spots = [
+        (
+            Side::North,
+            Cursor::ResizeNorth,
+            area(left + e, top, right - e, top + e),
+        ),
+        (
+            Side::South,
+            Cursor::ResizeSouth,
+            area(left + c, bottom - e, right - c, bottom),
+        ),
+        (
+            Side::West,
+            Cursor::ResizeWest,
+            area(left, top + e, left + e, bottom - c),
+        ),
+        (
+            Side::East,
+            Cursor::ResizeEast,
+            area(right - e, top + e, right, bottom - c),
+        ),
+        (
+            Side::NorthWest,
+            Cursor::ResizeNorthWest,
+            area(left, top, left + e, top + e),
+        ),
+        (
+            Side::NorthEast,
+            Cursor::ResizeNorthEast,
+            area(right - e, top, right, top + e),
+        ),
+        (
+            Side::SouthWest,
+            Cursor::ResizeSouthWest,
+            area(left, bottom - c, left + c, bottom),
+        ),
+        (
+            Side::SouthEast,
+            Cursor::ResizeSouthEast,
+            area(right - c, bottom - c, right, bottom),
+        ),
+    ];
+    for (index, (side, cursor, spot)) in spots.into_iter().enumerate() {
+        egui::Area::new(egui::Id::unique(("resize_edge", index)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(spot.min)
+            .constrain(false)
+            .show(ctx, |ui| {
+                let response = ui.allocate_response(spot.size(), egui::Sense::drag());
+                let held = response.is_pointer_button_down_on();
+                if response.on_hover_and_drag_cursor(cursor).is_pointer_button_down_on()
+                    && held
+                    && ui.input(|i| i.pointer.primary_pressed())
+                {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(side));
+                }
+            });
+    }
+}
+
 /// Where the program is kept.
 const REPOSITORY: &str = "https://github.com/roggiii/mailstash";
 
@@ -638,4 +686,35 @@ fn show_debug_sign(ui: &mut egui::Ui) {
         .color(egui::Color32::WHITE)
         .background_color(ORANGE);
     ui.label(text);
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+
+    #[test]
+    fn every_edge_of_the_window_starts_a_resize() {
+        let mut h = egui_kittest::Harness::new_ui(|ui| resize_edges(ui.ctx()));
+        h.run();
+        let all = h.ctx.content_rect();
+        let middle = all.center();
+        for (at, side) in [
+            (egui::pos2(all.left() + 3.0, middle.y), egui::ResizeDirection::West),
+            (egui::pos2(all.right() - 3.0, middle.y), egui::ResizeDirection::East),
+            (egui::pos2(middle.x, all.bottom() - 3.0), egui::ResizeDirection::South),
+            (all.max - egui::vec2(12.0, 12.0), egui::ResizeDirection::SouthEast),
+        ] {
+            h.hover_at(at);
+            h.step();
+            h.drag_at(at);
+            h.step();
+            let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+            assert!(
+                commands.contains(&egui::ViewportCommand::BeginResize(side)),
+                "{side:?}: {commands:?}"
+            );
+            h.drop_at(at);
+            h.step();
+        }
+    }
 }

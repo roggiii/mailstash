@@ -45,7 +45,8 @@ pub(crate) fn kind_and_details(e: &LogEntry) -> (&'static str, String) {
         Action::SetItemSkipped { .. } => "Position",
         Action::AddItem { .. } => "Position neu",
         Action::RemoveItem { .. } => "Position entfernt",
-        // Nothing is sent: what a forward leaves behind is a draft.
+        // A server mailbox sends; any other source leaves a draft.
+        Action::Forward { .. } if e.applied && e.note.ends_with("gesendet") && !e.note.contains("nicht") => "Gesendet",
         Action::Forward { .. } if e.applied => "Entwurf erstellt",
         Action::Forward { .. } => "Kein Entwurf",
         Action::CancelForward { .. } => "Entwurf zurück",

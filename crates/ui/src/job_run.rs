@@ -2,13 +2,12 @@
 //! status line shows how far it is.
 //!
 //! First every mail of a job is looked up on the server (somebody may have moved it in another
-//! program, see `moved`), then the moves are made one by one. The forwards only write drafts to
-//! disk and are done at once, between the two.
+//! program, see `moved`), then the forwards are sent and the moves made, one by one.
 
 use std::sync::{Arc, PoisonError, mpsc};
 
 use mailstash_connect::Progress;
-use mailstash_core::session::{PlannedMove, Run};
+use mailstash_core::session::{PlannedMove, PlannedSend, Run};
 
 use crate::*;
 
@@ -23,14 +22,16 @@ pub(crate) struct Located {
 
 enum Message {
     Located(Result<Vec<Located>, String>),
+    Sent(usize, Result<(), String>),
     Moved(usize, Result<(), String>),
 }
 
 enum Phase {
     /// Asking the server where the mails are.
     Checking,
-    /// Moving them; `done` have been told.
+    /// Sending and moving them; `done` have been told.
     Moving {
+        sends: Vec<PlannedSend>,
         moves: Vec<PlannedMove>,
         run: Run,
         done: usize,
@@ -51,7 +52,8 @@ impl JobRun {
     pub(crate) fn text(&self) -> &'static str {
         match self.phase {
             Phase::Checking => "Prüfe Mails",
-            Phase::Moving { .. } => "Verschiebe Mails",
+            Phase::Moving { ref sends, .. } if sends.is_empty() => "Verschiebe Mails",
+            Phase::Moving { .. } => "Sende und verschiebe Mails",
         }
     }
 }
@@ -142,11 +144,20 @@ impl MailstashApp {
                 false
             }
             Message::Located(Ok(located)) => self.located(run, located),
+            Message::Sent(index, result) => {
+                let Phase::Moving {
+                    sends, run: done_run, ..
+                } = &mut run.phase
+                else {
+                    return true;
+                };
+                let planned = sends[index].clone();
+                self.session.finish_send(&planned, result, done_run);
+                self.one_done(run)
+            }
             Message::Moved(index, result) => {
                 let Phase::Moving {
-                    moves,
-                    run: done_run,
-                    done,
+                    moves, run: done_run, ..
                 } = &mut run.phase
                 else {
                     return true;
@@ -156,15 +167,29 @@ impl MailstashApp {
                     self.mark_moved(&planned.mail_id, &planned.to);
                 }
                 self.session.finish_move(&planned, result, done_run);
-                *done += 1;
-                if *done < moves.len() {
-                    return true;
-                }
-                let finished = std::mem::take(done_run);
-                self.report_run(finished, run.selected.take());
-                false
+                self.one_done(run)
             }
         }
+    }
+
+    /// Counts one forward or move; `false` when that was the last.
+    fn one_done(&mut self, run: &mut JobRun) -> bool {
+        let Phase::Moving {
+            sends,
+            moves,
+            run: done_run,
+            done,
+        } = &mut run.phase
+        else {
+            return true;
+        };
+        *done += 1;
+        if *done < sends.len() + moves.len() {
+            return true;
+        }
+        let finished = std::mem::take(done_run);
+        self.report_run(finished, run.selected.take());
+        false
     }
 
     /// The mails are looked up: those that are elsewhere are asked about; otherwise it goes on
@@ -186,7 +211,7 @@ impl MailstashApp {
                 return false;
             }
         };
-        if plan.moves.is_empty() {
+        if plan.moves.is_empty() && plan.sends.is_empty() {
             self.report_run(plan.run, run.selected.take());
             return false;
         }
@@ -194,10 +219,22 @@ impl MailstashApp {
             return false;
         };
         let progress = Arc::new(Progress::default());
-        progress.set_total(plan.moves.len());
+        progress.set_total(plan.sends.len() + plan.moves.len());
         let (sender, receiver) = mpsc::channel();
-        let (list, step) = (plan.moves.clone(), progress.clone());
+        let (sends, list, step) = (plan.sends.clone(), plan.moves.clone(), progress.clone());
         std::thread::spawn(move || {
+            for (index, planned) in sends.iter().enumerate() {
+                let result = connection.lock().unwrap_or_else(PoisonError::into_inner).forward(
+                    &planned.mail_id,
+                    &planned.to,
+                    &planned.forward_subject,
+                    &planned.text,
+                );
+                step.step();
+                if sender.send(Message::Sent(index, result)).is_err() {
+                    return;
+                }
+            }
             for (index, planned) in list.iter().enumerate() {
                 let result = connection
                     .lock()
@@ -212,21 +249,24 @@ impl MailstashApp {
         run.progress = progress;
         run.receiver = receiver;
         run.phase = Phase::Moving {
+            sends: plan.sends,
             moves: plan.moves,
             run: plan.run,
             done: 0,
         };
-        self.message = "Verschiebe Mails …".into();
+        self.message = format!("{} …", run.text());
         true
     }
 
     /// The end of a run: what was done is noted, the list shown anew.
     pub(crate) fn report_run(&mut self, run: Run, selected: Option<String>) {
         self.session.end_run(&run);
-        let mut note = format!(
-            "Jobs ausgeführt: {} verschoben, {} Entwurf/Entwürfe in \"{OUTBOX}\" (nicht gesendet)",
-            run.moved, run.drafts
-        );
+        let forwards = if self.session.backend().sends() {
+            format!("{} gesendet", run.sent)
+        } else {
+            format!("{} Entwurf/Entwürfe in \"{OUTBOX}\" (nicht gesendet)", run.drafts)
+        };
+        let mut note = format!("Jobs ausgeführt: {} verschoben, {forwards}", run.moved);
         if run.moved > 0 && !self.session.backend().keeps_moves() {
             note.push_str(" – die PST-Datei bleibt unverändert");
         }
@@ -241,6 +281,7 @@ impl MailstashApp {
             let problems = run.problems.join("; ");
             self.fail(Level::Error, format!("{note} – nicht erledigt: {problems}"));
         }
+        self.save_mail_cache();
         self.analysis_cache = None;
         self.reload();
         if let Some(index) = self.mails.iter().position(|m| Some(&m.id) == selected.as_ref()) {
@@ -305,6 +346,30 @@ mod tests {
         assert!(app.message.contains("nicht erledigt"), "{}", app.message);
         let archived = app.session.list("Archiv").unwrap().len();
         assert_eq!(archived, chosen.len() - failing);
+    }
+
+    #[test]
+    fn a_forward_is_sent_once_and_taking_the_action_off_does_not_send_it_again() {
+        let mut app = MailstashApp::default();
+        let server = Box::new(FakeServer::new());
+        let fetched = fetch(Arc::new(Mutex::new(server)), "Inbox", HashMap::new());
+        app.open_live(fetched.connection, fetched.content.unwrap());
+        let mut actions = app.session.actions.clone();
+        actions[0].effect = Effect::Forward {
+            to: "buha@example.invalid".into(),
+        };
+        app.session.set_actions(actions, &[]).unwrap();
+        let mail = app.mails[0].clone();
+        let name = app.session.actions[0].name.clone();
+        app.session.toggle_tag(&mail, &name).unwrap();
+        app.session.confirm_production();
+        app.run_jobs();
+        app.wait_for_jobs();
+        assert!(app.message.contains("1 gesendet"), "{}", app.message);
+        assert!(app.session.jobs().is_empty());
+        app.session.toggle_tag(&mail, &name).unwrap();
+        app.session.toggle_tag(&mail, &name).unwrap();
+        assert!(app.session.jobs().is_empty(), "not a second time");
     }
 
     #[test]

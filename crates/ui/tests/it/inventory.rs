@@ -373,12 +373,14 @@ fn the_position_of_the_dividers_is_kept_in_a_file_and_read_back() {
     let mut first = MailstashApp::default();
     first.split = 0.3;
     first.column_split = 0.65;
+    first.folder_width = 320.0;
     first.set_layout_file(&file);
     first.save_layout();
     let mut second = MailstashApp::default();
     second.set_layout_file(&file);
     second.load_layout();
     assert!((second.split - 0.3).abs() < 1e-6 && (second.column_split - 0.65).abs() < 1e-6);
+    assert!((second.folder_width - 320.0).abs() < 1e-6);
     // A damaged or out-of-range file leaves the defaults.
     std::fs::write(&file, "{ kaputt").unwrap();
     let mut third = MailstashApp::default();

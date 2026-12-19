@@ -121,7 +121,7 @@ impl Session {
                     let written = if path.exists() {
                         Ok(())
                     } else {
-                        std::fs::create_dir_all(outbox).and_then(|()| std::fs::write(&path, forward::draft(mail, to)))
+                        std::fs::create_dir_all(outbox).and_then(|()| std::fs::write(&path, self.draft_of(mail, to)))
                     };
                     match written {
                         Ok(()) => {
@@ -145,7 +145,7 @@ impl Session {
                 let path = self.outbox.as_ref().map(|o| forward::draft_path(o, mail, to));
                 note = match path {
                     // Only a draft that is still as written is removed.
-                    Some(path) if std::fs::read_to_string(&path).is_ok_and(|t| t == forward::draft(mail, to)) => {
+                    Some(path) if std::fs::read_to_string(&path).is_ok_and(|t| self.is_own_draft(&t, mail, to)) => {
                         applied = std::fs::remove_file(&path).is_ok();
                         level = if applied { Level::Info } else { Level::Error };
                         format!("Entwurf an {to} entfernt")

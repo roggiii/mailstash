@@ -2,6 +2,25 @@
 
 use crate::*;
 
+/// The line between two columns that can be dragged; three little dots in the middle show it.
+fn column_grip(ui: &mut egui::Ui, column_height: f32, height: f32) -> egui::Response {
+    let (grip, response) = ui.allocate_exact_size(egui::vec2(COLUMN_GRIP, column_height), egui::Sense::drag());
+    let response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let line = if response.dragged() || response.hovered() {
+        OUTLOOK_BLUE
+    } else {
+        ui.visuals().widgets.noninteractive.bg_stroke.color
+    };
+    ui.painter()
+        .vline(grip.center().x, grip.y_range(), egui::Stroke::new(1.0, line));
+    let middle = grip.center().y.min(grip.top() + height / 2.0);
+    for dy in [-8.0, 0.0, 8.0] {
+        ui.painter()
+            .circle_filled(egui::pos2(grip.center().x, middle + dy), 1.5, line);
+    }
+    response
+}
+
 /// The reading of one mail kept between frames.
 pub(crate) struct AnalysisCache {
     pub(crate) mail_id: String,
@@ -99,18 +118,25 @@ impl MailstashApp {
         let gap = ui.spacing().item_spacing.x;
         let total = ui.available_width();
         let narrow = total < MAIL_LIST_WIDTH + FOLDER_WIDTH + 2.0 * MIN_COLUMN + 40.0;
-        let (folder_width, min_column) = if narrow {
-            (NARROW_FOLDER_WIDTH, 132.0)
-        } else {
-            (FOLDER_WIDTH, MIN_COLUMN)
-        };
-        let fixed = folder_width + 4.0 * gap + COLUMN_GRIP;
+        let min_column = if narrow { 132.0 } else { MIN_COLUMN };
+        let gaps = 5.0 * gap + 2.0 * COLUMN_GRIP;
+        let base = if narrow { NARROW_FOLDER_WIDTH } else { FOLDER_WIDTH };
+        let fixed = base + gaps;
         // Never below nothing: a window can come back tiny, and a negative width is a crash.
         let list_width = MAIL_LIST_WIDTH.min(total - 2.0 * min_column - fixed).max(0.0);
         // Between the preview and the inventory column sits a grip the width of a few pixels.
         let rest = (total - list_width - fixed).max(2.0 * min_column);
-        let preview_width = (rest * self.column_split).clamp(min_column, rest - min_column);
-        let inventory_width = rest - preview_width;
+        // The two are split as if the folder column had its usual width. What the person adds to
+        // or takes from that column comes out of the mail preview only: the inventory stays.
+        let split_width = (rest * self.column_split).clamp(min_column, rest - min_column);
+        let folder_room = (base + split_width - min_column).max(NARROW_FOLDER_WIDTH);
+        let folder_width = if narrow {
+            base
+        } else {
+            self.folder_width.clamp(NARROW_FOLDER_WIDTH, folder_room)
+        };
+        let preview_width = split_width + base - folder_width;
+        let inventory_width = rest - split_width;
         // A row of columns is only as high as a line unless the columns are given their height.
         let column_height = ui.available_height();
         // A position the person clicked in the inventory column: (index among the mail's rows, description, strike?).
@@ -139,31 +165,25 @@ impl MailstashApp {
             column(ui, list_width, &mut |ui| self.show_mail_list(ui, height));
             divider(ui);
             column(ui, folder_width, &mut |ui| self.show_folders(ui, height));
-            divider(ui);
-            let Some(mail) = selected else {
-                return;
-            };
-            column(ui, preview_width, &mut |ui| self.show_original(ui, &mail, height));
-            let (grip, response) = ui.allocate_exact_size(egui::vec2(COLUMN_GRIP, column_height), egui::Sense::drag());
-            let response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-            if response.dragged() {
-                self.column_split = ((preview_width + response.drag_delta().x) / rest).clamp(0.2, 0.8);
+            let response = column_grip(ui, column_height, height);
+            if response.dragged() && !narrow {
+                self.folder_width = (folder_width + response.drag_delta().x).clamp(NARROW_FOLDER_WIDTH, folder_room);
             }
             if response.drag_stopped() {
                 self.save_layout();
             }
-            let line = if response.dragged() || response.hovered() {
-                OUTLOOK_BLUE
-            } else {
-                ui.visuals().widgets.noninteractive.bg_stroke.color
+            let Some(mail) = selected else {
+                return;
             };
-            ui.painter()
-                .vline(grip.center().x, grip.y_range(), egui::Stroke::new(1.0, line));
-            // Three little dots in the middle show that it can be dragged.
-            let middle = grip.center().y.min(grip.top() + height / 2.0);
-            for dy in [-8.0, 0.0, 8.0] {
-                ui.painter()
-                    .circle_filled(egui::pos2(grip.center().x, middle + dy), 1.5, line);
+            column(ui, preview_width, &mut |ui| self.show_original(ui, &mail, height));
+            let response = column_grip(ui, column_height, height);
+            if response.dragged() {
+                // Not so far that the preview gets too narrow beside a wide folder column.
+                let least = ((min_column + folder_width - base) / rest).clamp(0.2, 0.8);
+                self.column_split = ((split_width + response.drag_delta().x) / rest).clamp(least, 0.8);
+            }
+            if response.drag_stopped() {
+                self.save_layout();
             }
             column(ui, inventory_width, &mut |ui| {
                 let Some(invoice) = &analysis else {
@@ -232,13 +252,20 @@ impl MailstashApp {
             if let Some(v) = get("column_split").filter(|v| (0.2..=0.8).contains(v)) {
                 self.column_split = v;
             }
+            if let Some(v) = get("folder_width").filter(|v| (NARROW_FOLDER_WIDTH..=2000.0).contains(v)) {
+                self.folder_width = v;
+            }
         }
     }
 
     /// Keeps the position of the dividers; called when a drag ends.
     pub fn save_layout(&self) {
         if let Some(path) = &self.layout_path {
-            let json = serde_json::json!({ "split": self.split, "column_split": self.column_split });
+            let json = serde_json::json!({
+                "split": self.split,
+                "column_split": self.column_split,
+                "folder_width": self.folder_width,
+            });
             let _ = std::fs::write(path, json.to_string());
         }
     }

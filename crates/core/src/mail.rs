@@ -77,6 +77,14 @@ pub trait MailBackend {
     fn keeps_moves(&self) -> bool {
         true
     }
+    /// `true` when forwards are sent by the source. Otherwise they are written as unsent drafts.
+    fn sends(&self) -> bool {
+        false
+    }
+    /// Sends the mail on to `to`, with this subject and `text` above it.
+    fn forward(&mut self, _id: &str, _to: &str, _subject: &str, _text: &str) -> Result<(), MailError> {
+        Err(MailError::ReadOnly)
+    }
     /// Makes sure these folders exist. A path with `/` is a folder inside another one.
     fn add_folders(&mut self, folders: &[String]) -> Result<(), MailError>;
     /// Fetches what has arrived since the source was opened. A source that reads anew on every

@@ -144,7 +144,7 @@ impl Connection for FakeServer {
             .take(self.limit)
             .collect();
         if let Some(progress) = &self.progress {
-            progress.set_total(ids.len());
+            progress.set_total(ids.iter().filter(|id| !known.contains(*id)).count());
         }
         let mut fetched = Vec::with_capacity(ids.len());
         for id in ids {
@@ -153,14 +153,19 @@ impl Connection for FakeServer {
             }
             let mime = (!known.contains(&id)).then(|| {
                 std::thread::sleep(self.pause);
+                if let Some(progress) = &self.progress {
+                    progress.step();
+                }
                 Self::mime(Self::number(&id).unwrap_or_default())
             });
-            if let Some(progress) = &self.progress {
-                progress.step();
-            }
             fetched.push(Fetched { id, mime });
         }
         Ok(fetched)
+    }
+
+    fn forward(&mut self, _id: &str, _to: &str, _subject: &str, _text: &str) -> Result<(), String> {
+        std::thread::sleep(self.pause);
+        Ok(())
     }
 
     fn locate(&mut self, id: &str) -> Result<Option<String>, String> {

@@ -10,19 +10,19 @@ use mailstash_connect::{
 };
 
 use crate::live::SharedConnection;
-use crate::switcher::{Chosen, JOBS_FIRST};
+use crate::switcher::Chosen;
 use crate::*;
 
 /// Height of the window's two columns: the form and some spare room.
 const CONTENT_HEIGHT: f32 = 600.0;
 /// Width of the window's content, and the free room left and right of it.
 const CONTENT_WIDTH: f32 = 1020.0;
-const SIDE_ROOM: i8 = 28;
+pub(crate) const SIDE_ROOM: i8 = 28;
 /// Width of the list of mailboxes, and of the names in front of the boxes.
 const LIST_WIDTH: f32 = 290.0;
 const LABEL_WIDTH: f32 = 190.0;
 /// Every box of the form is this high and reaches to the same right edge.
-const BOX_HEIGHT: f32 = 30.0;
+pub(crate) const BOX_HEIGHT: f32 = 30.0;
 /// The buttons that stand side by side are all this wide.
 const BUTTON_WIDTH: f32 = 142.0;
 
@@ -430,7 +430,7 @@ impl ConnectionDialog {
         ui.set_width(width);
         let mut pressed = None;
         ui.horizontal(|ui| {
-            ui.heading("Postfach-Manager");
+            ui.heading("Postfächer");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("×").clicked() {
                     pressed = Some(Pressed::Cancel);
@@ -532,7 +532,7 @@ impl ConnectionDialog {
 }
 
 /// A button as wide as its neighbours.
-fn button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
+pub(crate) fn button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
     let button = egui::Button::new(text).min_size(egui::vec2(BUTTON_WIDTH, BOX_HEIGHT));
     ui.add_enabled(enabled, button)
 }
@@ -590,7 +590,7 @@ impl MailstashApp {
                 Ok(connection) => {
                     self.remember_opened(&dialog.opening);
                     self.switcher.opened(dialog.opening, connection.clone());
-                    self.open_empty(connection, ctx);
+                    self.open_at_once(connection, ctx);
                     return;
                 }
                 Err(why) => {
@@ -634,11 +634,7 @@ impl MailstashApp {
             self.connection = Some(dialog);
             return;
         }
-        if pressed == Pressed::Open && !self.session.jobs().is_empty() {
-            dialog.outcome = Some(Err(JOBS_FIRST.into()));
-        } else {
-            dialog.start(ctx, pressed == Pressed::Open);
-        }
+        dialog.start(ctx, pressed == Pressed::Open);
         self.connection = Some(dialog);
     }
 

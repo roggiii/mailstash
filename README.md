@@ -4,10 +4,13 @@ A desktop tool (Rust, egui) for working through invoice mails: set actions on a 
 folder it goes to, and read the positions of its invoice onto an inventory list.
 
 - Choosing a folder or a forward only plans a job. "Jobs ausführen" does the jobs.
-- An AI can use the program over MCP (Einstellungen → MCP-Server, off by default): it reads and
+- An AI can use the program over MCP (Einstellungen → Agenten-Einstellungen, off by default): it reads and
   shows mails, lets them blink and prepares work, but cannot run the jobs. The server listens on
   `127.0.0.1:47811` only and asks for the key in `mcp-token.txt`. It can read all mail text.
-- No mail is ever deleted and nothing is sent: a forward is an unsent draft in `ausgang/`.
+- The loaded mails of a server mailbox are kept, not encrypted, in its folder under `postfach/`,
+  so that they are there at the next start and only new ones are fetched.
+- No mail is ever deleted. A server mailbox sends a forward when "Jobs ausführen" is confirmed
+  (it needs `Mail.Send`); test mails and files only get an unsent draft in `ausgang/`.
 - "Jobs ausführen" also keeps the inventory list as a new version in `inventar/` (a PDF and the
   CSV lines as a text file); the Inventar tab saves one on demand and lists the earlier ones.
 - Changes can be undone (Strg+Z) and redone (Strg+Y) until the jobs are run; a run is final.
@@ -21,7 +24,7 @@ folder it goes to, and read the positions of its invoice onto an inventory list.
 
 ## AI access (MCP)
 
-1. In the app, switch on Einstellungen → MCP-Server.
+1. In the app, open Einstellungen → Agenten-Einstellungen and switch on MCP-Server.
 2. Copy the connect command there ("Verbindet Claude Code …") and run it in a terminal:
 
    ```sh
@@ -32,7 +35,7 @@ The command holds the access key: keep it out of the repository and out of chats
 
 ### Claude app (starts Mailstash by itself)
 
-Einstellungen → "Mit Claude-App verbinden" adds Mailstash to the Claude app's
+Einstellungen → Agenten-Einstellungen → "Mit Claude-App verbinden" adds Mailstash to the Claude app's
 `claude_desktop_config.json` (the old file is kept as `.bak`). Quit the Claude app completely and
 start it again. From then on Claude starts Mailstash when it uses a tool: the entry runs
 `mailstash --mcp`, a window-less stdio door that answers `initialize` and `tools/list` itself,
@@ -42,7 +45,7 @@ the door says so instead of opening a second copy.
 
 A debug build's door works in `target/testlauf`, like `scripts/start.ps1`, so the test files can be
 used from the Claude app too. The button enters the program it is clicked in: click it in the debug
-build to test, and in the installed program to go back. Only one of the two can be open at a time.
+build to test, and in the installed program to go back. "Verbindung entfernen" takes the entry out again. Only one of the two can be open at a time.
 
 | Purpose | Tools |
 |---|---|
