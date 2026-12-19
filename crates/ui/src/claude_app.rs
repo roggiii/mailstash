@@ -7,16 +7,36 @@ use serde_json::{Map, Value, json};
 
 use crate::*;
 
-/// The Claude app's settings file, where there is one.
-fn config_path() -> Option<PathBuf> {
+const FILE: &str = "claude_desktop_config.json";
+
+/// The Claude app's settings files. The app from the Microsoft Store has its own copy of
+/// `%APPDATA%` under `%LOCALAPPDATA%\Packages` and does not read the usual one.
+fn config_paths() -> Vec<PathBuf> {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let mut paths = Vec::new();
     if cfg!(target_os = "windows") {
-        var("APPDATA").map(|dir| dir.join("Claude").join("claude_desktop_config.json"))
+        paths.extend(var("APPDATA").map(|dir| dir.join("Claude").join(FILE)));
+        if let Some(local) = var("LOCALAPPDATA") {
+            paths.extend(store_configs(&local.join("Packages")));
+        }
     } else if cfg!(target_os = "macos") {
-        var("HOME").map(|home| home.join("Library/Application Support/Claude/claude_desktop_config.json"))
-    } else {
-        None
+        paths.extend(var("HOME").map(|home| home.join("Library/Application Support/Claude").join(FILE)));
     }
+    paths
+}
+
+/// The settings files of a Claude app installed from the Store, found under `packages`.
+fn store_configs(packages: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(packages) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("Claude_"))
+        .map(|entry| entry.path().join("LocalCache/Roaming/Claude"))
+        .filter(|dir| dir.is_dir())
+        .map(|dir| dir.join(FILE))
+        .collect()
 }
 
 /// `text` (the old settings file, may be empty) with the `mailstash` server entry for `exe`.
@@ -62,19 +82,23 @@ fn connect(path: &Path, exe: &Path) -> Result<(), String> {
 impl MailstashApp {
     /// The button "Mit Claude-App verbinden".
     pub(crate) fn connect_claude_app(&mut self) {
-        let result = match (config_path(), std::env::current_exe()) {
-            (Some(path), Ok(exe)) => connect(&path, &exe).map(|()| path),
-            (None, _) => Err("für dieses System ist die Claude-App nicht bekannt".to_string()),
-            (_, Err(e)) => Err(e.to_string()),
+        let paths = config_paths();
+        let result = match std::env::current_exe() {
+            _ if paths.is_empty() => Err("für dieses System ist die Claude-App nicht bekannt".to_string()),
+            Ok(exe) => paths.iter().try_for_each(|path| connect(path, &exe)),
+            Err(e) => Err(e.to_string()),
         };
         match result {
-            Ok(path) => self.session.event(
-                format!(
-                    "Mit der Claude-App verbunden ({}). Die Claude-App muss ganz beendet und neu gestartet werden.",
-                    path.display()
-                ),
-                None,
-            ),
+            Ok(()) => {
+                let files: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                self.session.event(
+                    format!(
+                        "Mit der Claude-App verbunden ({}). Die Claude-App muss ganz beendet und neu gestartet werden.",
+                        files.join(", ")
+                    ),
+                    None,
+                );
+            }
             Err(why) => self.fail(Level::Error, format!("Verbindung zur Claude-App: {why}")),
         }
     }
@@ -130,5 +154,14 @@ mod tests {
         );
         connect(&path, &exe()).unwrap();
         assert!(path.with_extension("json.bak").exists());
+    }
+
+    #[test]
+    fn the_store_apps_own_settings_folder_is_found() {
+        let packages = tempfile::tempdir().unwrap();
+        let claude = packages.path().join("Claude_abc/LocalCache/Roaming/Claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::create_dir_all(packages.path().join("Other_abc/LocalCache/Roaming/Claude")).unwrap();
+        assert_eq!(store_configs(packages.path()), [claude.join(FILE)]);
     }
 }
